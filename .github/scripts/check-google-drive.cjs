@@ -61,6 +61,85 @@ async function seed() {
   } finally { await db.end() }
 }
 
+async function captureDashboard({ browser, storageState }) {
+  const db = new Client({ connectionString: process.env.DATABASE_URL })
+  const postgres = randomUUID(), mongo = randomUUID(), target = randomUUID(), s3 = randomUUID()
+  const now = Date.now(), minute = 60000, day = 1440 * minute
+  const verified = { status: 'passed', passed: true, integrity: 'sha256-matched', restore: 'completed' }
+  await db.connect()
+  try {
+    await db.query('BEGIN')
+    await db.query('UPDATE connections SET name = CASE id WHEN $1 THEN $4 WHEN $2 THEN $5 ELSE $6 END WHERE id IN ($1,$2,$3)', [sourceConnection, currentStorage, previousStorage, 'Team documents', 'Drive archives', 'Previous installation'])
+    for (const [id, name, kind, config] of [
+      [postgres, 'Billing database', 'postgres', { host: 'billing.example.test', database: 'billing', port: 5432 }],
+      [mongo, 'Product catalog', 'mongodb', { host: 'catalog.example.test', database: 'catalog', port: 27017 }],
+      [target, 'Recovery sandbox', 'postgres', { host: 'recovery.example.test', database: 'billing_restore', port: 5432, restoreTarget: true }],
+      [s3, 'Offsite object storage', 's3', { endpoint: 'https://objects.example.test', bucket: 'example-backups' }],
+    ]) {
+      await db.query("INSERT INTO connections(id,name,kind,config,secret,check_status,checked_at) VALUES($1,$2,$3,$4,$5,'available',now())", [id, name, kind, config, sealedEmpty()])
+    }
+    async function saveJob({ source, archive, created, status = 'succeeded', restore, size, checked = false }) {
+      const id = randomUUID(), artifact = size && status === 'succeeded' ? randomUUID() : null
+      const consistent = status === 'succeeded' && restore ? verified : null
+      const started = status === 'queued' ? null : new Date(created.getTime() + 2000)
+      const finished = ['succeeded', 'failed', 'interrupted'].includes(status) ? new Date(created.getTime() + minute + 17000) : null
+      const phase = { succeeded: 'completed', running: 'uploading', failed: 'failed', queued: 'queued', interrupted: 'interrupted' }[status]
+      await db.query(`INSERT INTO runs(id,type,status,phase,idempotency_key,source_id,storage_id,target_id,artifact_id,created_at,started_at,finished_at,heartbeat_at,validation)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, [id, restore ? 'restore' : 'backup', status, phase, randomUUID(), source, archive, restore ? target : null, restore || artifact, created, started, finished, status === 'running' ? new Date(now) : null, consistent])
+      if (artifact) {
+        const engine = source === postgres ? 'postgres' : source === mongo ? 'mongodb' : 'google_drive'
+        await db.query(`INSERT INTO artifacts(id,run_id,source_id,storage_id,object_key,size,sha256,engine,server_version,tool_version,created_at,checked_at)
+          VALUES($1,$2,$3,$4,$1::uuid::text,$5,$6,$7,'demo','demo',$8,$9)`, [artifact, id, source, archive, size, 'a'.repeat(64), engine, finished, checked ? new Date(finished.getTime() + minute) : finished])
+      }
+      return artifact
+    }
+    let billingSnapshot
+    const sources = [postgres, mongo, sourceConnection]
+    for (let offset = 13; offset >= 1; offset--) {
+      const count = 3 + ((offset * 7) % 5)
+      for (let index = 0; index < count; index++) {
+        const source = sources[index % sources.length], archive = index % 2 === 0 ? s3 : currentStorage
+        const created = new Date(now - offset * day + index * 10 * minute)
+        const id = await saveJob({ source, archive, created, size: (24 + index * 11 + offset * 3) * 2 ** 20, status: (offset + index) % 9 === 0 ? 'failed' : 'succeeded' })
+        if (source === postgres && archive === s3 && id) billingSnapshot = id
+      }
+    }
+    assert.ok(billingSnapshot, 'A billing snapshot is required for the demo recovery row.')
+    await saveJob({ source: postgres, archive: s3, created: new Date(now - 55 * minute), restore: billingSnapshot })
+    await saveJob({ source: mongo, archive: s3, created: new Date(now - 48 * minute), status: 'failed' })
+    await saveJob({ source: sourceConnection, archive: currentStorage, created: new Date(now - 38 * minute), size: 24 * 2 ** 20, checked: true })
+    await saveJob({ source: postgres, archive: currentStorage, created: new Date(now - 24 * minute), size: 128 * 2 ** 20, checked: true })
+    await saveJob({ source: mongo, archive: s3, created: new Date(now - 17 * minute), size: 59 * 2 ** 20 })
+    await saveJob({ source: postgres, archive: s3, created: new Date(now - 6 * minute), status: 'running' })
+    await saveJob({ source: sourceConnection, archive: currentStorage, created: new Date(now - 2 * minute), status: 'queued' })
+    await db.query('COMMIT')
+  } catch (error) {
+    await db.query('ROLLBACK');throw error
+  } finally { await db.end() }
+
+  const captures = []
+  for (const theme of ['light', 'dark']) {
+    const context = await browser.newContext({ baseURL: base, storageState, viewport: { width: 1440, height: 1400 }, colorScheme: theme, reducedMotion: 'reduce', timezoneId: 'UTC' })
+    try {
+      await context.addInitScript(theme => localStorage.setItem('steelkeep-theme', theme), theme)
+      const page = await context.newPage(), errors = []
+      page.on('pageerror', error => errors.push(error.message))
+      await page.goto('/overview', { waitUntil: 'domcontentloaded' })
+      const recovery = page.locator('.dashboard-recovery'), lower = page.locator('.dashboard-lower')
+      await recovery.getByText('Billing database', { exact: true }).waitFor()
+      await lower.getByRole('heading', { name: 'Latest jobs', exact: true }).waitFor()
+      await page.evaluate(() => document.fonts.ready)
+      const height = Math.ceil(await lower.evaluate(element => element.getBoundingClientRect().bottom)) + 12
+      await page.setViewportSize({ width: 1440, height })
+      await page.screenshot({ path: `${directory}/dashboard-${theme}.png`, animations: 'disabled' })
+      await recovery.screenshot({ path: `${directory}/recovery-${theme}.png`, animations: 'disabled' })
+      assert.equal(errors.length, 0, 'The demo Dashboard must have no uncaught page errors.')
+      captures.push({ theme, width: 1440, height })
+    } finally { await context.close() }
+  }
+  await writeFile(`${directory}/dashboard.json`, JSON.stringify({ commit: process.env.GITHUB_SHA, captures, boundary: 'Real compiled Steelkeep and REST dashboard backed by generated fixture records in disposable PostgreSQL. No worker, live credentials, native backup or restore executed.' }, null, 2))
+}
+
 async function freePort() {
   await new Promise((resolve, reject) => {
     const probe = createServer()
@@ -354,6 +433,7 @@ async function main() {
     }
     assert.equal(results.length, 4)
     await require('./check-interface.cjs').checkInterface({ browser, base, storageState, installSyntheticGoogle, directory: directory + '/interface' })
+    await captureDashboard({ browser, storageState })
     console.log('Google Drive UI passed four desktop/mobile theme captures and native forms, OAuth claim, catalog and uncertain-import controls; Google provider responses were synthetic.')
   } finally {
     await writeFile(`${directory}/results.json`, JSON.stringify({ commit: process.env.GITHUB_SHA, boundary: 'Real compiled application/auth/PostgreSQL; browser-intercepted Google provider endpoints and Drive connection writes; no real Google account or native-recovery claim.', checks, cases: results }, null, 2))
