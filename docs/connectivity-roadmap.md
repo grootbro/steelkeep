@@ -10,7 +10,7 @@ proposed capabilities.
 | Surface | Existing implementation | Gap |
 | --- | --- | --- |
 | Database connectivity | [Connection contracts](../server/contracts.ts), [services](../server/services.ts), [engine adapters](../server/engines/index.ts) accept exact allowlisted remote hosts and engine-specific credentials/TLS. | Reachable remote databases already work through direct network connections. No saved SSH host, tunnel or execution placement exists. |
-| Connection probe | `Services.probeConnection()` runs an adapter connection from the API process; `testConnection()` records availability only if the connection revision is still current. | It does not establish worker liveness, worker network access or every native backup privilege. Keep those observations distinct. |
+| Connection probe | `Services.probeConnection()` runs an adapter connection from the API process. `testConnection()` records availability only for the current connection revision. | Worker liveness, worker network access and native backup privileges need their own checks. |
 | Worker ownership | [Worker](../server/worker.ts) uses one installation-wide PostgreSQL advisory lock, worker epoch and per-run execution tokens. Loss of its ownership connection aborts native work. | One local worker owns execution. A second process using the same metadata connection is refused. |
 | Liveness | Per-run `heartbeat_at` is updated during execution. The local worker also records an epoch-fenced heartbeat and reports it through REST, MCP and Configuration. | Public liveness, metadata readiness and worker liveness answer different operational questions. Remote-worker health and placement remain separate work. |
 | Native execution | [Process runner](../server/process.ts) uses an explicit executable allowlist, argv, sanitized environment, private credential files, bounded output, resource limits and process-group termination. | No SSH supervisor exists. Do not add arbitrary remote commands or user-supplied executables to this mechanism. |
@@ -49,18 +49,18 @@ Start with PostgreSQL direct-versus-SSH transport. Add other engines after their
 driver and native-client TLS behavior is qualified. SQLite and cloud-file sources
 do not acquire a generic database tunnel option.
 
-Proposed files: a dedicated `server/ssh/` configuration/transport module,
+The proposal adds a `server/ssh/` configuration and transport module. It also changes
 `server/migrate.ts`, `server/db.ts`, shared connection contracts, connection
 services/history, `server/engines/types.ts`, PostgreSQL driver/native credential
 construction in `server/engines/database.ts`, probe/backup/restore session creation,
 REST/MCP and `src/forms.tsx`/connection-profile UI. An optional worker toolchain
-profile may need the OpenSSH client; avoid rebuilding images for ordinary UI edits.
+profile may need the OpenSSH client. Ordinary UI edits can reuse the existing image.
 
 Required behavior
 
 1. Store named reusable SSH configurations with encrypted write-only credentials,
    explicit revision and pinned server host-key identity. Referenced configurations
-   cannot be removed; active jobs and uncertain source/target state block rotation.
+   cannot be removed. Active jobs and uncertain source or target state block rotation.
    Credential changes invalidate affected checks and restore reviews deliberately.
 2. Validate bastion host/port/user and inner database host/port separately. A
    tunnel is an authorized route to a selected database, not unrestricted access
@@ -71,12 +71,12 @@ Required behavior
    forwarding setup to succeed, monitor the child and close it in every outcome.
    Cancellation and SSH death must stop dependent database work promptly.
 4. Keep private keys/known-host material in an owner-only temporary directory
-   with regular 0600 files; remove only those owned temporary resources. Do not
+   with regular 0600 files. Remove only those owned temporary resources. Do not
    put passwords, key passphrases, connection strings or raw stderr in argv/logs.
 5. Preserve the configured database's identity and TLS peer name. The dial
    address may become loopback, but restore identity/fingerprints must never
    become an ephemeral forwarding port. A database certificate for its original
-   hostname must still be checked; do not silently disable TLS verification.
+   hostname must still be checked with TLS verification enabled.
 6. Probe, manifest, native dump/restore and final validation use the same transport
    settings. SSH authentication success, forwarded database reachability and native
    backup permissions have separate labels and timestamps.
@@ -108,8 +108,7 @@ placement separate from AI-agent API/MCP access. Required protocol behavior:
   the installation encryption key, owner bearer, metadata database access or a full
   Google refresh grant. Define expiring access and secret rotation explicitly.
 - Agent-side host/file-root allowlists, native-tool compatibility and storage
-  reachability. SQLite paths and ClickHouse shared disks belong to the executor's
-  machine; control-plane mounts cannot prove their safety.
+  reachability. Validate SQLite paths and ClickHouse shared disks on the executor.
 - Read-only remote restore preflight bound to the selected executor, target identity,
   grant/config revisions and review deadline, followed by the existing explicit
   confirmation, checksum gate, reservation and no-replay guarantees.
@@ -117,7 +116,7 @@ placement separate from AI-agent API/MCP access. Required protocol behavior:
   operation ownership. Remote reports do not become optimistic snapshot success.
 - An agent/queue state machine that treats lost backup and lost restore outcomes
   differently. Existing immutable backup retry rules and source-lock journals still
-  apply; target writes always preserve uncertain recovery reservations.
+  apply. Target writes always preserve uncertain recovery reservations.
 
 Keep the local worker as the initial execution target. Add optional remote placement
 under a dedicated execution-worker resource. Qualify it with fault injection and
