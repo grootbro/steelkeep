@@ -8,6 +8,23 @@ Databasement is the primary operational interface reference; adapted MIT materia
 attributed in THIRD-PARTY-NOTICES.md. Salt.md supplied interaction ideas only.
 The design specification is in DESIGN.md.
 
+## Installation health and recovery evidence
+
+`GET /api/v1/health` is the web process liveness probe. `GET /api/v1/ready`
+also checks PostgreSQL and the required metadata migration. A healthy web process
+can accept work while the worker is unavailable. To check execution separately,
+open **Configuration → Installation**, call `GET /api/v1/worker/status`, or use
+the read-scoped MCP tool `get_worker_status`. Heartbeats use PostgreSQL time and
+expire after 30 seconds. No execution tokens or credentials appear in the response.
+
+The dashboard and `get_recovery_evidence` report the latest retained snapshot, its
+last explicit availability check, and the most recent verified restore of a retained
+snapshot per source. The restore entry is historical evidence about a specific
+snapshot. An existence or metadata check does not verify the stored bytes.
+
+For server files and deployment manifests, the [Restic pilot](server-file-recovery.md)
+defines a bounded proof and the separate requirements for a replacement host.
+
 ## Evidence boundaries
 
 Current native qualification for all eight bounded engine profiles is recorded in

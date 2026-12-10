@@ -122,7 +122,7 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:
-      test: [CMD, bun, -e, "const r=await fetch('http://127.0.0.1:4311/api/v1/health');if(!r.ok)process.exit(1)"]
+      test: [CMD, bun, -e, "const r=await fetch('http://127.0.0.1:4311/api/v1/ready');if(!r.ok)process.exit(1)"]
       interval: 3s
       timeout: 5s
       retries: 30

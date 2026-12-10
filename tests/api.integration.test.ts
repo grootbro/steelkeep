@@ -20,6 +20,17 @@ const token=config.token()
 const request=(path:string,body?:unknown,auth=true)=>app.handle(new Request('http://localhost/api/v1'+path,{method:body===undefined?'GET':'POST',headers:{...(auth?{authorization:'Bearer '+token}:{}),...(body===undefined?{}:{'content-type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)}))
 afterAll(async()=>{await db.destroy()})
 
+test('liveness and metadata readiness are public; worker heartbeat requires read access',async()=>{
+  expect((await request('/health',undefined,false)).status).toBe(200)
+  const ready=await request('/ready',undefined,false)
+  expect(ready.status).toBe(200)
+  expect(await ready.json()).toEqual({status:'ready'})
+  expect((await request('/worker/status',undefined,false)).status).toBe(401)
+  const heartbeat=await request('/worker/status')
+  expect(heartbeat.status).toBe(200)
+  expect(['online','stale','offline']).toContain((await heartbeat.json()).status)
+})
+
 test('API requires authentication and rejects browser origins outside installation',async()=>{
   expect((await request('/connections',undefined,false)).status).toBe(401)
   const denied=await app.handle(new Request('http://localhost/api/v1/connections',{headers:{authorization:'Bearer '+token,origin:'https://outside.invalid'}}))

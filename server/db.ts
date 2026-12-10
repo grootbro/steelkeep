@@ -6,6 +6,7 @@ import type {RetentionPolicy} from './retention-policy'
 import type {NotificationKind,NotificationConfig,NotificationEvents} from './notifications-config'
 
 type DateTime = ColumnType<Date, Date | string | undefined, Date | string>
+export const metadataSchemaVersion = 15
 interface Connection {
   id: string; name: string; kind: 'postgres' | 'mysql' | 'mariadb' | 'mongodb' | 'sqlite' | 'redis' | 'clickhouse' | 'mssql' | 's3' | 'google_drive' | 'google_drive_storage'; config: Record<string, unknown>;
   secret: string; checked_at: DateTime | null; check_status: string; created_at: Generated<Date>; updated_at: Generated<Date>; revision:Generated<number>
@@ -51,7 +52,8 @@ export interface NotificationDelivery {id:string;channel_id:string;channel_revis
 
 export interface Schema {
   owner_account:OwnerAccount;browser_sessions:BrowserSession;
-  worker_state:{singleton:boolean;epoch:string;started_at:Generated<Date>};
+  worker_state:{singleton:boolean;epoch:string;started_at:Generated<Date>;heartbeat_at:Generated<Date|null>};
+  google_drive_folder_requests:{actor:string;idempotency_key:string;fingerprint:string;connection_id:string;folder_id:string;completed_at:DateTime|null};
   connections:Connection;plans:Plan;runs:Run;artifacts:Artifact;events:Event;outbox:Outbox;
   restore_intents:RestoreIntent;schedule_occurrences:Occurrence;target_blocks:TargetBlock;source_blocks:SourceBlock;agents:Agent;agent_tokens:AgentToken;audit_events:AuditEvent;
   retention_jobs:RetentionJob;retention_requests:{key:string;actor:string;plan_id:string;job_id:string|null;kind:'run'|'retry';revision:number;response:Record<string,unknown>;created_at:Generated<Date>}

@@ -25,6 +25,12 @@ All cards/charts derive from API DTOs. Summary counts/bytes use full artifact ag
 
 REST action success invalidates overview/jobs/detail queries; jobs use TanStack DB query-backed collection. No optimistic terminal state or made-up percentage. Job detail shows phase, timestamps, heartbeat, bounded safe validation metadata and event log. Stale heartbeat shows uncertainty. Run status vocabulary matches the API: queued, running, cancelling, succeeded, failed, cancelled, interrupted. The completed string is a phase, not a run status. Cancel requests wait for worker state; restore cancellation asks for explicit confirmation and explains that partial data and a blocked target are possible after writes begin.
 
+The Databasement React job viewer informed a compact header that groups operation
+status, metadata and cancellation ahead of timestamped phase/log rows. The native
+dialog owns the single scroll region. Restore shows the snapshot and destination
+together during selection and review. The confirmed view uses the reviewed server
+identity. These patterns were adapted from commit `5037c63dbde6e539b01dc0a142af7a2eb753b80d`.
+
 Restore opens a protected native dialog: artifact context → choose matching-engine restore-only connection → server preflight → source/target review + warnings → explicit acknowledgement → start using intent and one stable idempotency key generated when that intent is prepared. An ambiguous network/server error preserves the review and key; retry recovers the same request result. Changing the destination is disabled while that result is unknown. The target identity is not user-supplied free SQL. Interrupted and blocked target states stay visible. Native dialog provides focus containment, escape handling and focus return. Mobile navigation and content tables retain native scroll behavior. Reduced-motion preference disables authored transitions.
 
 One visible Sun/Moon icon switches between light and dark on each viewport. The preference is shared by authentication and workspace screens through `steelkeep-theme`, with legacy authentication preference read as a fallback. There is no system-theme option. Use the supplied original PNG mark and lockups; never redraw the owner's database artwork or typeset a replacement wordmark.

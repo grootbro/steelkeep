@@ -6,7 +6,7 @@ import type {SourceKind} from '../shared/connections'
 import {GoogleDriveAdapter} from './google-drive/source'
 import {driveClient,type StoredConnection} from './storage'
 
-export function createBackupAdapter(kind:SourceKind,options:AdapterOptions,db:Kysely<Schema>){
- if(kind==='google_drive')return new GoogleDriveAdapter(options,driveClient(db,{id:'',kind,config:options.config,secret:''} satisfies StoredConnection,options.signal))
+export function createBackupAdapter(kind:SourceKind,options:AdapterOptions,db:Kysely<Schema>,driveStorageFolderId?:string){
+ if(kind==='google_drive')return new GoogleDriveAdapter(options,driveClient(db,{id:'',kind,config:options.config,secret:''} satisfies StoredConnection,options.signal),driveStorageFolderId)
  return createEngineAdapter(kind as Engine,options)
 }

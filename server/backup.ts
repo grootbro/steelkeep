@@ -52,7 +52,7 @@ export async function executeBackup(services:Services,runId:string,token:string,
   if(engine!=='google_drive')assertBackupSourceDatabase(engine,config)
   if(config.restoreTarget)throw new AppError('INVALID_SOURCE','A restore target cannot be used as a backup source.')
   const storageConfig=storage.config as StorageConfig
-  const session=createBackupAdapter(engine,{config,secret,signal,checkpoint:check,lockHooks:createSourceLockHooks(services,runId,token)},db)
+  const session=createBackupAdapter(engine,{config,secret,signal,checkpoint:check,lockHooks:createSourceLockHooks(services,runId,token)},db,storage.kind==='google_drive_storage'?String(storage.config.folderId):undefined)
   signal=AbortSignal.any([signal,session.failureSignal])
   const dir=await workingDirectory()
   try{
@@ -75,7 +75,6 @@ export async function executeBackup(services:Services,runId:string,token:string,
       throw storageBackupFailure(error,signal)
     }
     await phase('publishing','Recording the completed artifact, native client version and validation manifest.')
-    await rm(dir,{recursive:true,force:true})
     await db.transaction().execute(async trx=>{
       const owned=await trx.selectFrom('runs').select(['status','cancel_requested']).where('id','=',runId).where('execution_token','=',token).forUpdate().executeTakeFirstOrThrow()
       if(owned.status!=='running'||owned.cancel_requested||signal.aborted)throw new AppError('CANCELLED','Operation cancelled before publication.')
@@ -85,6 +84,6 @@ export async function executeBackup(services:Services,runId:string,token:string,
     })
   }finally{
     await session.close().catch(()=>{})
-    await rm(dir,{recursive:true,force:true}).catch(()=>{})
+    await rm(dir,{recursive:true,force:true}).catch(()=>console.warn('Steelkeep backup scratch cleanup failed',runId))
   }
 }

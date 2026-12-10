@@ -106,7 +106,7 @@ export async function executeRestore(services:Services,runId:string,token:string
     await check()
     await db.updateTable('runs').set({validation}).where('id','=',runId).where('execution_token','=',token).where('status','=','running').execute()
     if(!comparison.passed)throw new AppError('VALIDATION_FAILED','The native restore completed, but captured schema, data or sequence validation did not match. The target remains blocked.')
-    await session.close();await rm(dir,{recursive:true,force:true})
+    await session.close()
     await db.transaction().execute(async trx=>{
       const owned=await trx.selectFrom('runs').select(['status','cancel_requested']).where('id','=',runId).where('execution_token','=',token).forUpdate().executeTakeFirstOrThrow()
       if(owned.status!=='running'||owned.cancel_requested||signal.aborted)throw new AppError('CANCELLED','Restore finished, but confirmation was interrupted. Reconcile the target before another operation.')
@@ -114,6 +114,7 @@ export async function executeRestore(services:Services,runId:string,token:string
       await trx.insertInto('events').values({run_id:runId,phase:'completed',message:'Native restore completed; archive integrity, schema, row digests and sequence checks passed. Application acceptance is a separate step.'}).execute()
     })
   }finally{
-    await session.close().catch(()=>{});await rm(dir,{recursive:true,force:true}).catch(()=>{})
+    await session.close().catch(()=>{})
+    await rm(dir,{recursive:true,force:true}).catch(()=>console.warn('Steelkeep restore scratch cleanup failed',runId))
   }
 }

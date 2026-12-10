@@ -1,4 +1,6 @@
 export type PendingBackups=Record<string,{key:string}>
+export const definitiveBackupRefusal=(status:number,code?:string)=>
+  (status===404&&code==='NOT_FOUND')||(status===409&&(code==='SOURCE_BUSY'||code==='SOURCE_BLOCKED'))
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const storageKey=(actor:string)=>'steelkeep.pending-backups.v1.'+encodeURIComponent(actor)
 

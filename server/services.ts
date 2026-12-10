@@ -4,7 +4,7 @@ import {GoogleDriveOAuth} from './google-drive/oauth'
 import {createBackupAdapter} from './source-adapter'
 import {assertBackupSourceDatabase} from './engines/database'
 export {storageClient,type StorageConfig,type S3Secret} from './storage'
-import { randomUUID } from 'node:crypto'
+import { createHash,randomUUID } from 'node:crypto'
 import pg from 'pg'
 import {realpath,stat} from 'node:fs/promises'
 import {isAbsolute,relative} from 'node:path'
@@ -128,24 +128,46 @@ export class Services {
   if(!row)throw new AppError('NOT_FOUND','Connection not found.',404);return row
  }
  googleDriveAccounts(principal:Principal){authorize(principal,'configure');return new GoogleDriveOAuth(this.db).connectedAccounts()}
+ private async createDriveConnection(input:Extract<ConnectionInput,{kind:'google_drive'|'google_drive_storage'}>,actor:string){
+  const name=input.name.trim(),newFolder=input.folderId==='new'
+  const restoreTarget=input.kind==='google_drive'&&input.restoreTarget===true
+  const purpose=input.kind==='google_drive_storage'?(input.readOnlyRecovery?'recovery':'storage'):restoreTarget?'restore':'source'
+  if(newFolder&&(purpose==='source'||purpose==='recovery'))throw new AppError('INVALID_SOURCE','Choose an existing Google Drive folder.')
+  const key=input.idempotencyKey!==undefined?requestKey(input.idempotencyKey):newFolder?randomUUID():undefined
+  const fingerprint=createHash('sha256').update(JSON.stringify([name,input.kind,input.grantId,input.folderId,purpose])).digest('hex')
+  const reservationQuery=(db:Kysely<Schema>,idempotencyKey:string)=>db.selectFrom('google_drive_folder_requests').selectAll().where('actor','=',actor).where('idempotency_key','=',idempotencyKey)
+  function checkReservation(reservation:{fingerprint:string}){if(reservation.fingerprint!==fingerprint)throw new AppError('IDEMPOTENCY_CONFLICT','This request key belongs to a different Google Drive connection.',409)}
+  let reservation=key?await reservationQuery(this.db,key).executeTakeFirst():undefined
+  if(reservation){checkReservation(reservation);if(reservation.completed_at)return {id:reservation.connection_id}}
+  const id=reservation?.connection_id??randomUUID(),grant=await new GoogleDriveOAuth(this.db).grant(input.grantId,purpose)
+  const initial={grantId:grant.id,grantRevision:grant.revision,grantPurpose:purpose,readOnly:purpose==='recovery',restoreTarget}
+  const client=driveClient(this.db,{id,kind:input.kind,config:initial,secret:''},AbortSignal.timeout(30000))
+  if(key&&!reservation){
+   const folderId=newFolder?(await client.generateIds(1))[0]!:input.folderId
+   await this.db.insertInto('google_drive_folder_requests').values({actor,idempotency_key:key,fingerprint,connection_id:id,folder_id:folderId,completed_at:null}).onConflict(conflict=>conflict.columns(['actor','idempotency_key']).doNothing()).execute()
+   reservation=await reservationQuery(this.db,key).executeTakeFirstOrThrow()
+   checkReservation(reservation)
+   if(reservation.completed_at)return {id:reservation.connection_id}
+  }
+  const connectionId=reservation?.connection_id??id,folderId=reservation?.folder_id??input.folderId
+  const folderRequest={id:folderId,parentId:'root',name,appProperties:{steelkeepRole:purpose,steelkeepConnectionId:connectionId}}
+  const [folder,account]=await Promise.all([newFolder?client.ensureFolder(folderRequest):client.metadata(folderId),client.account()])
+  if(folder.trashed||folder.mimeType!=='application/vnd.google-apps.folder')throw new AppError('INVALID_DRIVE_FOLDER','Choose an accessible Google Drive folder.')
+  if(folder.driveId)throw new AppError('DRIVE_PROFILE_UNSUPPORTED','Shared Drives require a separately qualified profile; choose a My Drive folder.')
+  return this.db.transaction().execute(async trx=>{
+   const locked=key?await reservationQuery(trx,key).forUpdate().executeTakeFirstOrThrow():undefined
+   if(locked?.completed_at)return {id:locked.connection_id}
+   await trx.insertInto('connections').values({id:connectionId,name,kind:input.kind,config:{...initial,database:folder.id,folderId:folder.id,folderName:folder.name,accountId:account.permissionId},secret:seal({}),check_status:'untested',checked_at:null}).execute()
+   if(key)await trx.updateTable('google_drive_folder_requests').set({completed_at:sql`clock_timestamp()`}).where('actor','=',actor).where('idempotency_key','=',key).execute()
+   await audit(trx,actor,'connection.created',connectionId)
+   return {id:connectionId}
+  })
+ }
  async createConnection(input:ConnectionInput,actor='installation-owner'){
   const id=randomUUID();let safe:SourceConfig|StorageConfig|Record<string,unknown>,secret:DbSecret|S3Secret|Record<string,never>
   if(!input.name.trim())throw new AppError('INVALID_CONNECTION','Enter a connection name.')
-  if(input.kind==='google_drive'||input.kind==='google_drive_storage'){
-   const restoreTarget=input.kind==='google_drive'&&input.restoreTarget===true,purpose=input.kind==='google_drive_storage'?(input.readOnlyRecovery?'recovery':'storage'):restoreTarget?'restore':'source'
-   const oauth=new GoogleDriveOAuth(this.db),grant=await oauth.grant(input.grantId,purpose)
-   const initial={grantId:grant.id,grantRevision:grant.revision,grantPurpose:purpose,readOnly:purpose==='recovery',restoreTarget},client=driveClient(this.db,{id,kind:input.kind,config:initial,secret:''},AbortSignal.timeout(30000))
-   let folderId=input.folderId
-   if(folderId==='new'){
-    if(purpose==='source')throw new AppError('INVALID_SOURCE','Choose the existing folder to back up.')
-    folderId=(await client.generateIds(1))[0]!
-    await client.createFolder({id:folderId,parentId:'root',name:input.name.trim(),appProperties:{steelkeepRole:purpose}})
-   }
-   const [folder,account]=await Promise.all([client.metadata(folderId),client.account()])
-   if(folder.trashed||folder.mimeType!=='application/vnd.google-apps.folder')throw new AppError('INVALID_DRIVE_FOLDER','Choose an accessible Google Drive folder.')
-   if(folder.driveId)throw new AppError('DRIVE_PROFILE_UNSUPPORTED','Shared Drives require a separately qualified profile; choose a My Drive folder.')
-   safe={...initial,database:folder.id,folderId:folder.id,folderName:folder.name,accountId:account.permissionId};secret={}
-  }else if(input.kind==='sqlite'){
+  if(input.kind==='google_drive'||input.kind==='google_drive_storage')return this.createDriveConnection(input,actor)
+  if(input.kind==='sqlite'){
    const {sqliteIdentity}=await import('./engines/sqlite'),identity=await sqliteIdentity(input.path,input.restoreTarget??false)
    safe={engine:'sqlite',path:identity.path,database:identity.path,restoreTarget:input.restoreTarget??false};secret={}
   }else if(input.kind==='redis'){

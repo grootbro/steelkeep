@@ -72,7 +72,8 @@ export const snapshotCleanupState=(backup:Artifact)=>backup.deletion_state&&back
 export function SnapshotAvailability({backup,check}:{backup:Artifact;check?:ArtifactCheck}){
   const cleanup=snapshotCleanupState(backup)
   const label=cleanup?({queued:'cleanup_queued',deleting:'cleanup_in_progress',held:'cleanup_on_hold',deleted:'object_deleted'} as const)[cleanup]:backup.availability
-  return <><Badge status={label}/>{cleanup?<small className="cell-note snapshot-cleanup-note">{cleanup==='deleted'?`Deleted ${date(backup.deleted_at)}. History retained; stored object cannot be restored.`:cleanup==='held'?'Deletion outcome is uncertain. This object remains reserved; inspect cleanup history.':'Reserved for cleanup. Availability checks and restore are disabled.'}</small>:<><small className="cell-note">Checked {date(backup.checked_at)}</small>{check&&<small className="cell-note availability-note">{check.message}</small>}</>}</>
+  const currentCheck=check?.checkedAt===backup.checked_at&&check?.availability===backup.availability?check:undefined
+  return <><Badge status={label}/>{cleanup?<small className="cell-note snapshot-cleanup-note">{cleanup==='deleted'?`Deleted ${date(backup.deleted_at)}. History retained; stored object cannot be restored.`:cleanup==='held'?'Deletion outcome is uncertain. This object remains reserved; inspect cleanup history.':'Reserved for cleanup. Availability checks and restore are disabled.'}</small>:<><small className="cell-note">Checked {date(backup.checked_at)}</small>{currentCheck&&<small className="cell-note availability-note">{currentCheck.message}</small>}</>}</>
 }
 
 export function SnapshotRetentionControl({backup,actor,scopes,onChanged,onCommentChanged}:{backup:Artifact;actor?:string;scopes:readonly string[];onChanged:(value:RetentionLock)=>void;onCommentChanged?:()=>void}){

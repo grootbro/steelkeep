@@ -137,6 +137,22 @@ try {
       await migrateGoogleDriveOAuthAccount(trx)
       await sql`INSERT INTO steelkeep_migrations(version) VALUES(13)`.execute(trx)
     }
+    if(!versions.has(14)){
+      await sql`ALTER TABLE worker_state ADD COLUMN heartbeat_at timestamptz`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(14)`.execute(trx)
+    }
+    if(!versions.has(15)){
+      await sql`CREATE TABLE google_drive_folder_requests (
+        actor text NOT NULL,
+        idempotency_key text NOT NULL,
+        fingerprint text NOT NULL,
+        connection_id uuid NOT NULL UNIQUE,
+        folder_id text NOT NULL,
+        completed_at timestamptz,
+        PRIMARY KEY(actor,idempotency_key)
+      )`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(15)`.execute(trx)
+    }
   })
   console.log('Steelkeep metadata schema ready')
 } finally { await db.destroy() }

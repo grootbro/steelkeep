@@ -40,6 +40,14 @@ async function fixture(work:(value:{dir:string;drive:FakeDrive;source:GoogleDriv
  finally{if(previous===undefined)delete process.env.STEELKEEP_DRIVE_RECOVERY_KEY_FILE;else process.env.STEELKEEP_DRIVE_RECOVERY_KEY_FILE=previous;await rm(dir,{recursive:true,force:true})}
 }
 
+test('Drive capture rejects an archive folder visible inside the source tree, regardless of grant identity',async()=>fixture(async({dir,drive,archive})=>{
+ const nestedFolder='synthetic_nested_folder',storageFolder='synthetic_storage_folder'
+ drive.folder(nestedFolder,sourceId);drive.folder(storageFolder,nestedFolder)
+ const adapter=new GoogleDriveAdapter(options(sourceId),drive,storageFolder)
+ await expect(adapter.backup(archive,dir,new AbortController().signal,phase)).rejects.toMatchObject({code:'DRIVE_STORAGE_OVERLAP'})
+ expect(drive.writes).toBe(0)
+}))
+
 test('encrypted Drive capture and fresh-folder recovery preserve duplicate names, empty files, binary bytes and portable Workspace exports',async()=>fixture(async({dir,drive,source,target,archive})=>{
  drive.folder('synthetic_child_folder',sourceId,'資料 / documents')
  drive.file('synthetic_binary_file_a',sourceId,'same-name.bin',new Uint8Array([0,255,1,2,128]))

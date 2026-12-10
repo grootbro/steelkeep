@@ -68,12 +68,12 @@ export async function publishStoredArchive(db:Kysely<Schema>,row:StoredConnectio
   const client=driveClient(db,row,signal),ids=await client.generateIds(2),archiveId=ids[0]!,recoveryId=ids[1]!
   const filename=`steelkeep-${new Date().toISOString().slice(0,10)}-${input.engine}-${input.artifactId}${input.extension}`
   const properties={steelkeepArchive:'1',artifactId:input.artifactId,sha256:input.sha256,engine:input.engine,recoveryId}
-  const uploaded=await client.uploadFile({id:archiveId,parentId:String(row.config.folderId),name:filename,mimeType:'application/octet-stream',body:Bun.file(input.file),appProperties:properties,properties})
+  const uploaded=await client.uploadOrReconcileFile({id:archiveId,parentId:String(row.config.folderId),name:filename,mimeType:'application/octet-stream',body:Bun.file(input.file),appProperties:properties,properties})
   await verifyDriveContent(client,uploaded,{size:input.size,sha256:input.sha256},signal)
   const descriptor:PortableArchive={format:'steelkeep-recovery-v1',artifactId:input.artifactId,engine:input.engine,sourceDatabase:input.manifest.database,serverVersion:input.manifest.serverVersion,toolVersion:input.toolVersion,manifest:input.manifest,size:String(input.size),sha256:input.sha256,createdAt:new Date().toISOString(),archiveFileId:archiveId,filename}
   const json=JSON.stringify(descriptor)
   if(Buffer.byteLength(json)>3*1024*1024)throw new AppError('RESOURCE_LIMIT','The portable recovery descriptor exceeds its limit.')
-  const descriptorBytes=new TextEncoder().encode(json),written=await client.uploadFile({id:recoveryId,parentId:String(row.config.folderId),name:filename+'.recovery.json',mimeType:'application/json',body:descriptorBytes,appProperties:{steelkeepRecovery:'1',archiveId,artifactId:input.artifactId},properties:{steelkeepRecovery:'1',archiveId,artifactId:input.artifactId}})
+  const descriptorBytes=new TextEncoder().encode(json),written=await client.uploadOrReconcileFile({id:recoveryId,parentId:String(row.config.folderId),name:filename+'.recovery.json',mimeType:'application/json',body:descriptorBytes,appProperties:{steelkeepRecovery:'1',archiveId,artifactId:input.artifactId},properties:{steelkeepRecovery:'1',archiveId,artifactId:input.artifactId}})
   await verifyDriveContent(client,written,{size:descriptorBytes.byteLength,sha256:createHash('sha256').update(descriptorBytes).digest('hex')},signal)
   const head=await storedHead(db,row,archiveId,signal)
   const observed=await client.metadata(archiveId)
@@ -92,13 +92,18 @@ export async function publishStoredArchive(db:Kysely<Schema>,row:StoredConnectio
 }
 
 export async function assertDriveStorageOutsideSource(db:Kysely<Schema>,source:StoredConnection,storage:StoredConnection,signal:AbortSignal){
- if(source.kind!=='google_drive'||storage.kind!=='google_drive_storage'||source.config.accountId!==storage.config.accountId)return
+ if(source.kind!=='google_drive'||storage.kind!=='google_drive_storage')return
  const client=driveClient(db,source,signal),pending=[String(storage.config.folderId)],seen=new Set<string>()
  for(let depth=0;pending.length&&depth<64;depth++){
   const id=pending.pop()!
   if(id===source.config.folderId)throw new AppError('DRIVE_STORAGE_OVERLAP','Choose a backup storage folder outside the Drive source tree.')
   if(seen.has(id))continue;seen.add(id)
-  const folder=await client.metadata(id);pending.push(...folder.parents.filter(parent=>!seen.has(parent)))
+  try{
+   const folder=await client.metadata(id);pending.push(...folder.parents.filter(parent=>!seen.has(parent)))
+  }catch(error){
+   // A different account's private folder can be invisible here. Capture still checks every traversed folder ID.
+   if(source.config.accountId===storage.config.accountId||!(error instanceof AppError)||error.code!=='GOOGLE_DRIVE_NOT_FOUND')throw error
+  }
  }
  if(pending.length)throw new AppError('DRIVE_STORAGE_OVERLAP','The source and archive folder relationship could not be proven distinct.')
 }

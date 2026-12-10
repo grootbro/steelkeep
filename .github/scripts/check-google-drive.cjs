@@ -46,7 +46,7 @@ async function seed() {
       (SELECT count(*)::int FROM owner_account) AS owners,
       (SELECT count(*)::int FROM runs) AS runs,
       (SELECT count(*)::int FROM artifacts) AS artifacts`)).rows[0]
-    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 13, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
+    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 15, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
     const rows = [
       { id: sourceConnection, name: 'Synthetic work documents', kind: 'google_drive', folder: sourceFolder, purpose: 'source' },
       { id: currentStorage, name: 'Synthetic Drive archive storage', kind: 'google_drive_storage', folder: archiveFolder, purpose: 'storage' },
@@ -86,7 +86,7 @@ async function startServer() {
   try {
     for (let attempt = 0; attempt < 80; attempt++) {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error('The fixture web child exited before readiness; see server.log.')
-      try { const response = await fetch(base + '/api/v1/health', { signal: AbortSignal.timeout(500) }); if (response.status === 200) return stop } catch {}
+      try { const response = await fetch(base + '/api/v1/ready', { signal: AbortSignal.timeout(1500) }); if (response.status === 200) return stop } catch {}
       await delay(250)
     }
     throw new Error('The fixture web child did not become ready within 20 seconds.')
@@ -94,7 +94,7 @@ async function startServer() {
 }
 
 async function installSyntheticGoogle(context) {
-  const observed = { connections: [], claims: [], imports: [], catalog: [], authorizations: [], googleNavigation: [], keyDownloads: 0, unexpectedWrites: [], ownerAccess: true, rejectStorageOnce: false }
+  const observed = { connections: [], claims: [], imports: [], catalog: [], authorizations: [], googleNavigation: [], keyDownloads: 0, unexpectedWrites: [], ownerAccess: true, rejectStorageOnce: false, loseStorageOnce: false, loseClaimOnce: false }
   const archive = { fileId: 'syntheticArchiveFile12345', name: 'Synthetic database snapshot', size: '4096', sha256: 'a'.repeat(64), engine: 'postgres', recoveryId: 'syntheticRecoveryFile12345', portable: true }
   await context.route('https://accounts.google.com/**', async route => {
     observed.googleNavigation.push(route.request().url())
@@ -107,7 +107,11 @@ async function installSyntheticGoogle(context) {
     if (path === '/api/v1/me' && method === 'GET') { await delay(250); return route.continue() }
     if (path === '/api/v1/google-drive/status') return fulfill({ configured: true, redirectUri: base + '/api/v1/google-drive/oauth/callback', sourceScope: 'https://www.googleapis.com/auth/drive.readonly', restoreScope: 'https://www.googleapis.com/auth/drive.file', ownerAccess: observed.ownerAccess })
     if (path === '/api/v1/google-drive/grants') return fulfill(grants)
-    if (path === '/api/v1/google-drive/oauth/claim' && method === 'POST') { observed.claims.push(request.postDataJSON()); return fulfill(grants[0]) }
+    if (path === '/api/v1/google-drive/oauth/claim' && method === 'POST') {
+      observed.claims.push(request.postDataJSON())
+      if (observed.loseClaimOnce) { observed.loseClaimOnce = false; return route.abort() }
+      return fulfill(grants[0])
+    }
     if (path === '/api/v1/google-drive/oauth/start' && method === 'POST') {
       observed.authorizations.push(request.postDataJSON())
       const authorization = new URL('https://accounts.google.com/o/oauth2/v2/auth')
@@ -125,7 +129,12 @@ async function installSyntheticGoogle(context) {
     }
     if (path === '/api/v1/connections' && method === 'POST') {
       const body = request.postDataJSON()
-      if (body.kind === 'google_drive' || body.kind === 'google_drive_storage') { observed.connections.push(body); if (observed.rejectStorageOnce && body.kind === 'google_drive_storage') { observed.rejectStorageOnce = false; return fulfill({ error: { code: 'INVALID_INPUT', message: 'Synthetic storage request was rejected before creating a folder.' } }, 422) } return fulfill({ id: randomUUID() }) }
+      if (body.kind === 'google_drive' || body.kind === 'google_drive_storage') {
+        observed.connections.push(body)
+        if (observed.loseStorageOnce && body.kind === 'google_drive_storage') { observed.loseStorageOnce = false; return route.abort() }
+        if (observed.rejectStorageOnce && body.kind === 'google_drive_storage') { observed.rejectStorageOnce = false; return fulfill({ error: { code: 'INVALID_INPUT', message: 'Synthetic storage request was rejected before creating a folder.' } }, 422) }
+        return fulfill({ id: randomUUID() })
+      }
     }
     if (path.startsWith('/api/v1/google-drive/') || !['GET', 'HEAD'].includes(method)) {
       observed.unexpectedWrites.push({ path, method })
@@ -177,6 +186,7 @@ async function workflows(page, observed) {
     if (flow.purpose === 'storage') {
       await dialog.getByRole('checkbox', { name: /Back up a folder/ }).uncheck()
       await dialog.getByRole('checkbox', { name: /Store backups in Drive/ }).check()
+      observed.loseStorageOnce = true
     } else if (['restore', 'recovery'].includes(flow.purpose)) {
       await dialog.locator('.google-drive-advanced > summary').click()
       await dialog.getByLabel('Recovery connection role', { exact: true }).selectOption(flow.purpose)
@@ -184,8 +194,14 @@ async function workflows(page, observed) {
     await dialog.getByLabel('Connection name', { exact: true }).fill(flow.name)
     if (flow.folder) await dialog.locator('.google-drive-folder input').fill(flow.folder)
     await dialog.getByRole('button', { name: 'Add connection', exact: true }).click()
+    if (flow.purpose === 'storage') {
+      await dialog.getByRole('button', { name: 'Retry save', exact: true }).click()
+      checks.push('uncertain-storage-save-reuses-request-key')
+    }
     await dialog.waitFor({ state: 'hidden' })
     const body = observed.connections.at(-1)
+    assert.match(body.idempotencyKey, /^[a-f0-9-]{36}$/)
+    if (flow.purpose === 'storage') assert.deepEqual(body, observed.connections.at(-2))
     assert.ok(body.name === flow.name && body.kind === flow.kind && body.folderId === flow.expectedFolder && body.grantId === grants[0].id, 'The common connection form must reuse one account grant with the selected role and canonical folder.')
     assert.equal(body.restoreTarget === true, flow.restoreTarget === true)
     assert.equal(body.readOnlyRecovery === true, flow.readOnlyRecovery === true)
@@ -204,10 +220,28 @@ async function workflows(page, observed) {
   await dialog.waitFor({ state: 'hidden' })
   const dual = observed.connections.slice(-3)
   assert.equal(dual.filter(body => body.kind === 'google_drive').length, 1, 'Finishing a partially saved selection cannot create the source again.')
+  assert.equal(dual[1].idempotencyKey, dual[2].idempotencyKey)
   dual.splice(1, 1)
   assert.deepEqual(dual.map(body => [body.kind, body.folderId, body.grantId]), [['google_drive', sourceFolder, grants[0].id], ['google_drive_storage', 'new', grants[0].id]])
   assert.equal(observed.authorizations.length, 0, 'Reusing a connected account for both roles cannot start OAuth again.')
   checks.push('one-account-both-typed-connections-partial-save-no-duplicate-source-or-oauth')
+
+  async function enterStorageDraft() {
+    const add = await openDrive(page)
+    await add.getByRole('checkbox', { name: /Back up a folder/ }).uncheck()
+    await add.getByRole('checkbox', { name: /Store backups in Drive/ }).check()
+    await add.getByLabel('Connection name', { exact: true }).fill('Synthetic storage resumed after reload')
+    await add.getByRole('button', { name: 'Add connection', exact: true }).click()
+    return add
+  }
+  observed.loseStorageOnce = true
+  dialog = await enterStorageDraft()
+  await dialog.getByRole('button', { name: 'Retry save', exact: true }).waitFor()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  dialog = await enterStorageDraft()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(observed.connections.at(-1), observed.connections.at(-2))
+  checks.push('same-storage-draft-retains-request-key-after-reload')
 
   await page.locator('.page-header').getByRole('button', { name: 'Drive recovery', exact: true }).click()
   const panel = page.getByRole('dialog', { name: 'Google Drive recovery', exact: true })
@@ -252,17 +286,19 @@ async function workflows(page, observed) {
 
   const claimTicket = 'gdc_' + 'a'.repeat(64)
   await page.goto(base + '/overview', { waitUntil: 'domcontentloaded' })
+  observed.loseClaimOnce = true
   await page.goto(base + '/connections#google-drive=' + claimTicket)
   dialog = page.getByRole('dialog', { name: 'Add connection', exact: true })
+  await dialog.getByText('Google account connection could not be confirmed.', { exact: false }).waitFor()
+  await dialog.getByRole('button', { name: 'Refresh Google Drive connections', exact: true }).click()
   await dialog.getByText('Google account connected.', { exact: false }).waitFor()
   assert.ok(!new URL(page.url()).hash.includes('google-drive'), 'OAuth claim capability must be removed from the browser URL.')
-  assert.equal(observed.claims.length, 1)
-  assert.ok(observed.claims[0].ticket === claimTicket, 'Only the expected synthetic claim is redeemed.')
+  assert.deepEqual(observed.claims, [{ ticket: claimTicket }, { ticket: claimTicket }], 'Retry always claims the original ticket.')
   await page.reload()
   await page.locator('.page-header').getByRole('button', { name: 'Add connection', exact: true }).waitFor()
-  assert.equal(observed.claims.length, 1, 'Reloading the clean callback URL cannot redeem the claim again.')
+  assert.equal(observed.claims.length, 2, 'Reloading the clean callback URL cannot redeem the claim again.')
   assert.equal(observed.keyDownloads, 0, 'Recovery-key export must remain an explicit user action.')
-  checks.push('oauth-return-opens-unified-modal-single-claim-and-scrubbed-fragment')
+  checks.push('oauth-return-retries-the-same-claim-and-scrubs-fragment')
 
   observed.ownerAccess = false
   await page.locator('.page-header').getByRole('button', { name: 'Add connection', exact: true }).click()

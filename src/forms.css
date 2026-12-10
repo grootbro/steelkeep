@@ -27,7 +27,15 @@
 .plan-route-summary strong{font-size:12px;font-weight:550;overflow-wrap:anywhere}
 .plan-route-summary>p{grid-column:1/-1;font-size:11px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
 .restore-form .restore-steps{padding-bottom:16px;border-bottom:1px solid var(--line);margin-bottom:18px}
-.restore-form .restore-source strong{overflow-wrap:anywhere}
+.restore-route{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:start;gap:10px 14px;padding:14px;margin-bottom:17px;border:1px solid var(--line);border-radius:12px;background:var(--ground)}
+.restore-route-endpoint{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.restore-route-endpoint>svg{flex:none;margin-top:2px;color:var(--accent)}
+.restore-route-endpoint>div{min-width:0}
+.restore-route-endpoint>div>span:not(.badge),.restore-route-endpoint small{display:block;font-size:11px;color:var(--muted);line-height:1.45}
+.restore-route-endpoint strong{display:block;margin:2px 0;font-size:13px;overflow-wrap:anywhere}
+.restore-route-endpoint .badge{margin-top:6px}
+.restore-route-arrow{margin-top:17px;color:var(--muted)}
+@media(max-width:420px){.restore-route{grid-template-columns:1fr}.restore-route-arrow{margin:0 0 0 1px;transform:rotate(90deg)}}
 .restore-form .review-details{grid-template-columns:120px minmax(0,1fr);gap:12px 18px}
 .restore-form .review-details dd{overflow-wrap:anywhere}
 .operation-form .form-bottom{align-items:center}

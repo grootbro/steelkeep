@@ -168,5 +168,50 @@ export function RestoreForm({artifact,connections,actor,onStarted}:{artifact:Art
   if(commands.loading)return <p className="form-hint" role="status">Loading saved restore requests…</p>
   if(commands.error)return <p className="form-error" role="alert">{commands.error.message}</p>
   if(pending)return <div className="operation-form restore-form" aria-busy={busy}><h3>Recover your confirmed restore</h3><p>A previous start request has no confirmed response. Recovering uses its original review and request key.</p><dl className="review-details"><dt>Snapshot</dt><dd><code>{pending.artifactId}</code></dd><dt>Destination</dt><dd>{connections.find(connection=>connection.id===pending.targetId)?.name??pending.targetId}</dd></dl><p className="form-hint">If already accepted, this retrieves the same job, including an interrupted outcome. If never accepted, it can start that same reviewed restore. Expired unconsumed reviews are refused.</p>{error&&<p className="form-error" role="alert">{error}</p>}<div className="form-bottom"><span>Original confirmed request preserved</span><button className="primary" disabled={busy} onClick={()=>void recover()}><ArrowDownToLine size={15}/>{busy?'Recovering…':'Recover start result'}</button></div></div>
-  return <div className="operation-form restore-form" aria-busy={busy}><div className="restore-steps" aria-label="Restore progress"><span className="done"><Archive size={15}/>Backup</span><ArrowRight size={13}/><span className={!intent?'current':'done'} aria-current={!intent?'step':undefined}><Database size={15}/>Destination</span><ArrowRight size={13}/><span className={intent?'current':''} aria-current={intent?'step':undefined}><CheckCircle2 size={15}/>Review</span></div><div className="restore-source"><Archive size={19}/><div><strong>{connections.find(c=>c.id===artifact.source_id)?.name??'Source database'}</strong><span>{date(artifact.created_at)} · {bytes(artifact.size)} · {artifact.engine}</span></div><Badge status={artifact.availability}/></div>{!intent?<><label>Restore destination<select value={target} disabled={busy} onChange={e=>setTarget(e.target.value)}><option value="">Choose a separate empty database</option>{targets.map(c=><option key={c.id} value={c.id} disabled={c.blocked}>{c.name} · {String(c.config.database)}{c.blocked?' · blocked':''}</option>)}</select></label>{!targets.length&&<div className="inline-info"><Database size={18}/><p>Add a separate {engineName(artifact.engine)} connection marked as a restore destination in <Link to="/$section" params={{section:'connections'}}>Connections</Link>.</p></div>}<p className="form-hint">The server checks destination identity, engine compatibility, emptiness, and backup availability before starting.</p></>:<><h3>Review restore</h3><dl className="review-details"><dt>Source database</dt><dd>{intent.review.sourceDatabase}</dd><dt>Target database</dt><dd>{intent.review.targetDatabase}</dd><dt>Engine / server</dt><dd>{intent.review.engine} · {(intent.review.targetVersion??intent.review.serverVersion??'—')}</dd><dt>Review expires</dt><dd>{date(intent.expiresAt)}</dd></dl>{(intent.review.warnings?.length??0)>0&&<div className="notice warning"><ShieldAlert size={17}/><div>{intent.review.warnings?.map((warning,i)=><p key={i}>{warning}</p>)}</div></div>}<div className="inline-info"><CheckCircle2 size={17}/><p>Preflight passed. Destination identity and safety are checked again at execution.</p></div><label className="checkbox confirm-restore"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>Restore this backup into the target database shown above.</label><p className="form-hint">A cancelled or interrupted restore can leave partial data. It is never retried automatically after writes.</p></>}{error&&<p className="form-error" role="alert">{error}</p>}<div className="form-bottom">{intent?<><button className="secondary" disabled={busy||uncertain} onClick={()=>{setRequest(null);setConfirmed(false)}}>Change destination</button><button className="primary" disabled={busy||!confirmed} onClick={()=>void start()}><ArrowDownToLine size={15}/>{busy?'Starting…':uncertain?'Recover start result':'Start restore'}</button></>:<><span>Source database stays protected</span><button className="primary" disabled={busy||!target} onClick={()=>void prepare()}>{busy?'Checking destination…':'Check destination'}<ArrowRight size={15}/></button></>}</div></div>
+  const sourceName=connections.find(connection=>connection.id===artifact.source_id)?.name
+  const selectedTarget=targets.find(connection=>connection.id===target)
+  return <div className="operation-form restore-form" aria-busy={busy}>
+    <div className="restore-steps" aria-label="Restore progress">
+      <span className="done"><Archive size={15}/>Backup</span><ArrowRight size={13} aria-hidden="true"/>
+      <span className={!intent?'current':'done'} aria-current={!intent?'step':undefined}><Database size={15}/>Destination</span><ArrowRight size={13} aria-hidden="true"/>
+      <span className={intent?'current':''} aria-current={intent?'step':undefined}><CheckCircle2 size={15}/>Review</span>
+    </div>
+    <section className="restore-route" aria-label={intent?'Reviewed restore summary':'Snapshot and destination'}>
+      <div className="restore-route-endpoint" role="group" aria-label="Source snapshot">
+        <Archive size={17} aria-hidden="true"/>
+        <div><span>Snapshot</span><strong>{intent?.review.sourceDatabase??sourceName??'Source database'}</strong><small>{date(artifact.created_at)} · {bytes(artifact.size)} · {engineName(artifact.engine)}</small><Badge status={artifact.availability}/></div>
+      </div>
+      <ArrowRight className="restore-route-arrow" size={16} aria-hidden="true"/>
+      <div className="restore-route-endpoint" role="group" aria-label="Restore destination summary">
+        <Database size={17} aria-hidden="true"/>
+        <div><span>Destination</span><strong>{intent?.review.targetDatabase??selectedTarget?.name??'Choose a destination'}</strong>{intent&&selectedTarget&&<small>{selectedTarget.name}</small>}</div>
+      </div>
+    </section>
+    {!intent?<><label>Restore destination
+      <select value={target} disabled={busy} onChange={event=>setTarget(event.target.value)}>
+        <option value="">Choose a separate empty database</option>
+        {targets.map(connection=><option key={connection.id} value={connection.id} disabled={connection.blocked}>{connection.name} · {String(connection.config.database)}{connection.blocked?' · blocked':''}</option>)}
+      </select>
+    </label>
+    {!targets.length&&<div className="inline-info"><Database size={18}/><p>Add a separate {engineName(artifact.engine)} connection marked as a restore destination in <Link to="/$section" params={{section:'connections'}}>Connections</Link>.</p></div>}
+    <p className="form-hint">The server checks destination identity, engine compatibility, emptiness, and backup availability before starting.</p></>:<>
+      <h3>Review restore</h3>
+      <dl className="review-details">
+        <dt>Engine / server</dt><dd>{intent.review.engine} · {intent.review.targetVersion??intent.review.serverVersion??'—'}</dd>
+        <dt>Review expires</dt><dd>{date(intent.expiresAt)}</dd>
+      </dl>
+      {(intent.review.warnings?.length??0)>0&&<div className="notice warning"><ShieldAlert size={17}/><div>{intent.review.warnings?.map((warning,index)=><p key={index}>{warning}</p>)}</div></div>}
+      <div className="inline-info"><CheckCircle2 size={17}/><p>Preflight passed. Destination identity and safety are checked again at execution.</p></div>
+      <label className="checkbox confirm-restore"><input type="checkbox" checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>Restore this backup into the target database shown above.</label>
+      <p className="form-hint">A cancelled or interrupted restore can leave partial data. It is never retried automatically after writes.</p>
+    </>}
+    {error&&<p className="form-error" role="alert">{error}</p>}
+    <div className="form-bottom">{intent?<>
+      <button className="secondary" disabled={busy||uncertain} onClick={()=>{setRequest(null);setConfirmed(false)}}>Change destination</button>
+      <button className="primary" disabled={busy||!confirmed} onClick={()=>void start()}><ArrowDownToLine size={15}/>{busy?'Starting…':uncertain?'Recover start result':'Start restore'}</button>
+    </>:<>
+      <span>Source database stays protected</span>
+      <button className="primary" disabled={busy||!selectedTarget||selectedTarget.blocked} onClick={()=>void prepare()}>{busy?'Checking destination…':'Check destination'}<ArrowRight size={15}/></button>
+    </>}</div>
+  </div>
 }

@@ -140,7 +140,7 @@ export class GoogleDriveAdapter implements EngineAdapter {
  private bound?:Identity
  private root?:DriveFile
  private restored?:DriveArchiveInventory
- constructor(private options:AdapterOptions,private client:DriveSourceClient){this.signal=options.signal}
+ constructor(private options:AdapterOptions,private client:DriveSourceClient,private storageFolderId?:string){this.signal=options.signal}
  private async checkpoint(){checkSignal(this.signal);await this.options.checkpoint?.();checkSignal(this.signal)}
  private folder(){const id=driveId(String(this.options.config.folderId??this.options.config.database??''));if(this.options.config.database!==id)throw new AppError('IDENTITY_UNCERTAIN','The configured Drive folder identity is inconsistent.');return id}
  async connect(){this.bound=await this.identity();return this.bound}
@@ -158,8 +158,10 @@ export class GoogleDriveAdapter implements EngineAdapter {
  private async *children(folder:string){let pageToken:string|undefined;const seen=new Set<string>();do{await this.checkpoint();const response=await this.client.children(folder,{pageToken});for(const file of response.files)yield file;pageToken=response.nextPageToken;if(pageToken){if(seen.has(pageToken)||seen.size>maxEntries)throw new AppError('GOOGLE_DRIVE_PAGINATION_INVALID','Drive returned an ambiguous folder listing.');seen.add(pageToken)}}while(pageToken)}
  private async inventory():Promise<{identity:Identity;root:DriveFile;entries:DriveArchiveEntry[]}>{
   const identity=await this.identity(),root=this.root!,entries:DriveArchiveEntry[]=[],seen=new Set([root.id]),pending=[{id:root.id,depth:0}]
+  if(root.id===this.storageFolderId)throw new AppError('DRIVE_STORAGE_OVERLAP','Choose a backup storage folder outside the Drive source tree.')
   while(pending.length){const current=pending.shift()!;for await(const file of this.children(current.id)){
    if(file.trashed)continue
+   if(file.id===this.storageFolderId)throw new AppError('DRIVE_STORAGE_OVERLAP','Choose a backup storage folder outside the Drive source tree.')
    if(file.driveId||file.parents.length!==1||file.parents[0]!==current.id||seen.has(file.id))throw new AppError('GOOGLE_DRIVE_TREE_UNCERTAIN','Drive returned an unsupported or ambiguous folder tree.');seen.add(file.id)
    if(entries.length>=maxEntries||current.depth>=maxDepth)throw new AppError('RESOURCE_LIMIT','Drive folders are limited to 1,000 entries and 32 levels in this profile.')
    const item:DriveArchiveEntry={id:driveId(file.id),parentId:current.id,name:text(file.name),mimeType:text(file.mimeType,256),version:version(file.version),kind:file.mimeType===folderMime?'folder':'file',...(file.modifiedTime?{modifiedTime:file.modifiedTime}:{})}
