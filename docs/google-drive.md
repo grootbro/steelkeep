@@ -45,6 +45,22 @@ Redact OAuth `code` and `state` query values and callback `Location` headers fro
 reverse-proxy access logs. The callback validates Google's optional `iss`, accepts
 bounded additional Google metadata, and returns a safe redirect for failed flows.
 
+## PostgreSQL recovery proof
+
+On 11 December 2026, the deployed Steelkeep release `6f56724` completed a native
+PostgreSQL 17.11 backup to Google Drive and restored it into a fresh, separate
+database. The source and target were synthetic and had dedicated roles. MCP
+created the connections and manual plan, ran the backup and submitted the reviewed
+restore. Both operations succeeded on their first attempt.
+
+An independent client streamed all 5,040 bytes back from Drive through the
+authenticated download route and matched the published SHA-256. Separate SQL
+queries compared the two tables, eight rows, multilingual text, binary values,
+exact decimals, microsecond timestamps, constraints, indexes and sequence state.
+The source matched its original baseline after recovery. The dashboard reported
+the same snapshot and successful restore. This proof covers this PostgreSQL
+profile and this Drive round trip.
+
 ## Connect an account and folder
 
 Open **Connections → Add connection → Google Drive** as the owner and connect your

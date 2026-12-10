@@ -1,11 +1,14 @@
 # README screenshots
 
-`dashboard-light.png` and `dashboard-dark.png` are unchanged copies of the actual
-headless UI captures from the 31 October 2026 design checkpoint recorded in
-[design validation](../design-validation.md). They use synthetic visual fixtures:
-all names, job counts, storage totals and statuses are demonstration data, not a
-production installation or native recovery result.
+The two 1440 × 1323 PNG files are direct captures of the compiled Steelkeep
+dashboard in Chromium. They use matching light and dark themes and show the
+snapshot totals, UTC activity chart, latest jobs and volume breakdown.
 
-The original capture evidence is retained outside tracked source. These screenshots
-describe that interface checkpoint; update them when a newer interface is qualified.
-The product logo remains the original owner-supplied PNG artwork in public/brandassets.
+The [capture run](https://github.com/grootbro/steelkeep/actions/runs/48620204250)
+used commit `aa3c326965118fd8dcff58e47b8995537be5d9f7` and generated example
+connections, jobs and snapshots in an isolated PostgreSQL database. The archival
+sizes and job outcomes are fixture records. The captures contain no production
+data or credentials. See the separate [PostgreSQL recovery proof](../google-drive.md#postgresql-recovery-proof)
+for a real dump, upload, download and restore with independent validation.
+
+The logo is the original artwork in [`public/brandassets`](../../public/brandassets).
