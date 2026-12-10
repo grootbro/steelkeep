@@ -2,13 +2,13 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="public/brandassets/lockup-dark.png">
-  <img src="public/brandassets/lockup-light.png" alt="steelkeep" width="560">
+  <img src="public/brandassets/lockup-light.png" alt="steelkeep" width="420">
 </picture>
 
 ### Database backups. A clear path to recovery.
 
-Self-hosted backups for eight database engines, with a web dashboard<br>
-and native MCP access for your AI agents.
+Self-hosted backups for eight database engines and Google Drive folders.<br>
+Schedule backups, follow jobs, and verify restores into a separate destination.
 
 <p>
   <a href="#project-status"><img src="https://img.shields.io/badge/status-alpha-F59E0B?style=flat-square&amp;labelColor=0F172A" alt="Status: alpha"></a>
@@ -17,10 +17,7 @@ and native MCP access for your AI agents.
   <a href="#api-and-ai-agents"><img src="https://img.shields.io/badge/MCP-native-8B5CF6?style=flat-square&amp;labelColor=0F172A" alt="Native MCP server"></a>
 </p>
 
-**[Get started](#self-host)** · **[Database profiles](#database-profiles)** · **[AI agents](#api-and-ai-agents)** · **[Documentation](#documentation)**
-
-PostgreSQL · MySQL · MariaDB · MongoDB<br>
-SQLite · Redis · ClickHouse · SQL Server
+**[Self-host](#self-host)** · **[Database profiles](#database-profiles)** · **[Google Drive](#google-drive)** · **[MCP and API](#api-and-ai-agents)**
 
 </div>
 
@@ -28,31 +25,28 @@ SQLite · Redis · ClickHouse · SQL Server
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dashboard-dark.png">
-  <img src="docs/assets/dashboard-light.png" alt="Steelkeep dashboard with backup activity, recent jobs, snapshot totals and storage distribution" width="1440">
+  <img src="docs/assets/dashboard-light.png" alt="Steelkeep dashboard with snapshot totals, job activity by status, recent operations and storage by volume" width="1440" height="1323">
 </picture>
 
-<p align="center"><sub>Light and dark themes · Actual interface with synthetic demonstration data · <a href="docs/assets/README.md">Screenshot details</a></sub></p>
+<p align="center"><sub>Steelkeep running with synthetic demo data · <a href="docs/assets/dashboard-light.png">Light</a> · <a href="docs/assets/dashboard-dark.png">Dark</a> · <a href="docs/assets/README.md">Capture details</a></sub></p>
 
-## Why Steelkeep
+## What you can do
 
-Keep database connections, backup schedules, snapshots and recovery in one place.
-See what the worker is doing, inspect the archive it created, and review the destination
-before a restore writes data. Use the dashboard or give a scoped AI agent access to the same operations.
-
-| Connect & inspect | Schedule & recover |
+| Workflow | How it works |
 | :--- | :--- |
-| **🗄️ Eight database engines**<br>PostgreSQL, MySQL, MariaDB, MongoDB, SQLite, Redis, ClickHouse and SQL Server, each with an explicit recovery profile. | **🗓️ Backups on your schedule**<br>Run manually or use timezone-aware schedules. Follow persistent jobs, worker phases and logs. |
-| **🔎 Inspect every snapshot**<br>Archive size, SHA-256, availability checks, notes and scoped downloads. Keep all snapshots or choose retention tiers. | **↩️ Review before recovery**<br>Check a separate empty target, verify downloaded bytes and inspect schema/data validation after restore. |
-| **🤖 Built for AI agents**<br>Native MCP, REST and OpenAPI. Named agents get scoped credentials with expiry, delegation limits and revocation. | **🏠 Run it yourself**<br>Your infrastructure and S3-compatible storage. Email/password sign-in, sealed connection credentials and light/dark themes. |
+| **Run backups on your schedule** | Connect a supported database or Google Drive folder. Run a backup now or schedule it in your timezone. Store archives in S3-compatible storage or Google Drive. |
+| **See what’s recoverable** | Inspect each source’s latest retained snapshot, its object check and its latest verified restore. Open job logs or download an archive with complete-byte SHA-256 verification. |
+| **Restore with a review** | Choose a separate empty target and review its identity before writing. Inspect the result of the checksum and restored-data validation. |
+| **Keep and automate** | Set days-based or GFS retention, protect snapshots with locks, and grant scripts and AI agents scoped access through REST, OpenAPI or native MCP. |
 
 ## Project status
 
 > [!IMPORTANT]
-> **Steelkeep is alpha software.** All eight engine profiles have bounded synthetic
-> native recovery evidence. Full feature parity, broader failure testing and a clean
-> all-engine distribution image remain in progress. Check the
-> [runtime ledger](docs/server-runtime.md) and [engine profiles](docs/engine-profiles.md)
-> before trusting a real database to a particular installation.
+> **Steelkeep is alpha software.** All eight database profiles have synthetic native
+> backup and restore evidence for specific versions and configurations. Check your engine’s
+> [profile](docs/engine-profiles.md) and the [runtime qualification](docs/server-runtime.md),
+> then test a restore on your installation. The current [CI results](https://github.com/grootbro/steelkeep/actions/workflows/ci.yml)
+> cover source checks and the isolated Drive interface.
 
 ## Database profiles
 
@@ -89,31 +83,30 @@ Back up a selected Google Drive folder, or use Drive to store database and file
 archives. Connect once with Google OAuth from **Connections → Add connection → Google Drive**,
 then choose a source folder, backup storage, or both.
 
-Drive publications include a portable recovery descriptor. On another server,
-connect the old archive folder, import a chosen copy with full SHA-256 verification,
-and review a separate empty restore target. The old Steelkeep metadata database
-isn't required. Encrypted Drive-file archives use a separately saved recovery key.
+Keep the archive and its `.recovery.json` descriptor together. On another server,
+attach the archive folder, import a copy with full SHA-256 verification, and review
+a separate empty restore target. The archive and descriptor carry the metadata the
+new installation needs. Save the separate recovery key for encrypted Drive-file archives.
 
 The initial file profile supports My Drive, ordinary files and portable
 Docs/Sheets/Slides exports. Read the [Google Drive setup and recovery guide](docs/google-drive.md)
 for OAuth configuration, exact limits, provider requirements and qualification status.
 
-## Workspace controls
+On 11 December 2026, a deployed Steelkeep release backed up a synthetic PostgreSQL 17
+database to Drive and restored it into a separate PostgreSQL 17 database. An independent
+client matched the archive SHA-256 and compared the restored rows, constraints, indexes
+and sequence state. [PostgreSQL recovery proof](docs/google-drive.md#postgresql-recovery-proof)
 
-Resize the desktop sidebar by dragging its edge or using the focused separator's
-arrow keys; collapse it to an icon rail when you want more room. Width and collapse
-preferences are saved in your browser. Theme and sign-out stay beside the account.
+## The workspace
 
-The saved light/dark preference is applied before the first paint, with dark as the
-default. Dialogs keep their own scroll area and hold the background in place; internal
-navigation keeps the current application document. See the
-[interface quality ledger](docs/interface-quality-pass.md) for exact acceptance evidence
-and the [connectivity reference review](docs/databasement-connectivity-parity.md) for
-the remaining SSH and remote-worker scope.
+Filter connections, plans, snapshots or jobs. Open a connection to see its recent
+activity, storage and recovery history. **Configuration → Installation** shows the
+worker’s last heartbeat. The desktop sidebar can resize or collapse, and the light
+or dark theme follows your saved preference. [Interface checks](docs/interface-quality-pass.md)
 
 ## Self-host
 
-**You’ll need:** Bun 1.4 for setup, Docker Compose, an S3-compatible bucket with credentials, and network access from the worker to the chosen database. Run setup as the intended non-root service owner. Native package pins are in [Dockerfile.engines](Dockerfile.engines). SQL Server additionally needs the explicit [x64 extension](Dockerfile.mssql) and applicable Microsoft terms; it is not silently downloaded by the default stack.
+Set up with Bun 1.4 and Docker Compose. The worker needs access to your source database and archive storage. Use an S3-compatible bucket or configure [Google Drive](docs/google-drive.md). Run setup as the intended non-root service owner. Native package pins are in [Dockerfile.engines](Dockerfile.engines). SQL Server uses the optional [x64 extension](Dockerfile.mssql) and applicable Microsoft terms.
 
 ### 1. Prepare your installation
 
@@ -147,7 +140,7 @@ docker compose -f compose.selfhost.yaml build worker
 docker compose -f compose.selfhost.yaml up -d --no-build --pull never
 ```
 
-The web server binds `127.0.0.1:4310` on the host. Put your HTTPS reverse proxy in front of that port; preserve the Host header and streaming responses. Metadata and archive storage are separate: the Compose file provisions PostgreSQL metadata, while you supply the S3 bucket. Worker-local SQLite files and ClickHouse shared disks need explicit mounts and allowlists described in [engine profiles](docs/engine-profiles.md).
+The web server binds `127.0.0.1:4310` on the host. Put your HTTPS reverse proxy in front of that port and preserve the Host header and streaming responses. Compose provisions PostgreSQL for Steelkeep’s metadata. Configure your archive storage separately. Worker-local SQLite files and ClickHouse shared disks need explicit mounts and allowlists. [Engine profiles](docs/engine-profiles.md)
 
 ### 4. Create your account
 
@@ -163,15 +156,16 @@ The link expires in five minutes and contains no installation key. Choose your n
 
 ### Your first backup
 
-1. In Connections, add your database and S3 storage; test both connections. Use a dedicated database role with the documented permissions.
+1. In Connections, add your database and archive storage, then test both. Use a dedicated database role with the documented permissions.
 2. Create a plan with that source and destination. Start manually or configure a timezone schedule.
 3. Follow the actual worker phases in Jobs. Open the resulting snapshot to inspect size, SHA-256, availability and logs.
 4. Test recovery into a separate empty destination. A stored archive and a successful restore validation are distinct results.
 
 > [!NOTE]
 > Keep an independent protected copy of the metadata encryption key. Losing it makes
-> stored connection credentials unrecoverable. Configure archive encryption and offsite
-> retention in your storage; client-side archive encryption is not implemented.
+> stored connection credentials unrecoverable. Drive-file archives are encrypted by
+> Steelkeep. Database dumps retain their native format, and storage-side encryption
+> is managed by your storage provider.
 
 ## API and AI agents
 
@@ -220,6 +214,7 @@ Snapshot availability HEAD checks inspect object metadata, not downloaded bytes.
 | [Retention policies](docs/retention.md) | [Runtime qualification](docs/server-runtime.md) |
 | [Snapshot downloads](docs/snapshot-downloads.md) | [Feature parity and remaining work](docs/databasement-parity.md) |
 | [Reviewed deletion](docs/snapshot-deletion.md) | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
+| [Server file recovery pilot](docs/server-file-recovery.md) | [Worker health and recovery](docs/architecture.md) |
 
 ## Built with
 
