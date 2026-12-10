@@ -20,7 +20,7 @@
 
 .validation-result h3{color:var(--ink);flex-wrap:wrap}.validation-result h3>span{margin-left:auto;font-size:11px;font-weight:500;color:var(--muted)}.validation-result.passed h3,.validation-checks .verified{color:#7de1c5}.validation-result.failed h3,.validation-checks .mismatch{color:#ffa5b8}.validation-checks{grid-template-columns:1fr auto;padding:13px 0;gap:10px;font-size:12px}.validation-checks dd{text-align:right;font-size:12px}.validation-evidence{margin-top:14px;color:var(--muted);font-size:11px}.validation-evidence summary{cursor:pointer;width:fit-content;padding:6px 0}.availability-note{max-width:250px;white-space:normal;line-height:1.5}input:disabled,select:disabled{opacity:.65;cursor:not-allowed}.badge.missing,.badge.changed{color:#ffa5b8;background:#512f40}.badge.unknown{color:#f6d58c;background:#4a3c27}
 
-/* Shared operational surfaces follow Databasement's neutral hierarchy. Auth keeps its independent theme. */
+/* Shared workspace styling. Authentication defines its own layout. */
 .app .sidebar{background:var(--sidebar);border-right-color:var(--line);padding-top:22px}
 .app .sidebar nav a,.app .sidebar-links a{color:#bfc8d7;font-size:13px;min-height:42px;padding-top:10px;padding-bottom:10px}
 .app .sidebar nav a.active{background:#292b3c;color:#eeeaff;font-weight:550}

@@ -6,7 +6,7 @@ Policies:
 
 - **Keep everything:** cleanup stays disabled.
 - **Days:** retain snapshots at or newer than the cutoff, calculated in the plan's timezone using calendar-day subtraction.
-- **Recent, weekly and monthly (GFS):** retain the union of the latest N eligible snapshots, the newest snapshot in each of the latest N Monday-start weeks, and the newest snapshot in each of the latest N calendar months. “Recent” counts snapshots, not distinct days. Protected snapshots do not consume keep slots. These semantics follow Databasement's MIT retention action.
+- **Recent, weekly and monthly (GFS)** keeps the union of the latest N eligible snapshots, the newest snapshot in each of the latest N Monday-start weeks, and the newest snapshot in each of the latest N calendar months. “Recent” counts individual snapshots. Protected snapshots are excluded before calculating keep slots.
 
 Locked snapshots, live unconsumed restore reviews, active restores and uncertain restore reservations are excluded. A validated successful restore no longer pins its source archive forever; its target reservation remains intact. Queued, deleting and uncertain cleanup reservations prevent new restore reviews and starts. Snapshot history remains as a tombstone after confirmed absence.
 

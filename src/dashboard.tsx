@@ -12,7 +12,7 @@ import './dashboard.css'
 
 const statuses=['succeeded','failed','running','queued','cancelling','cancelled','interrupted'] as const
 
-/** Databasement's operational dashboard hierarchy, using Steelkeep's actual DTOs. */
+/** Overview shows operation history and recovery evidence from server data. */
 export function Dashboard({data,jobs,name,onSelect,onConnection,onPlan}:{data:Overview;jobs:Job[];name:(id:string)=>string;onSelect:(id:string)=>void;onConnection?:()=>void;onPlan?:()=>void}){
   const [status,setStatus]=useState('all')
   const summary=data.jobSummary,terminal=jobs.filter(job=>['succeeded','failed'].includes(job.status))

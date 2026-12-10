@@ -28,7 +28,7 @@ type Props={
   onCheckBackup:(backup:Artifact)=>void;onRestore:(backup:Artifact)=>void
 }
 
-/** Databasement's server-profile composition, implemented with Steelkeep's existing services. */
+/** Renders the saved connection, related operations and recovery state. */
 export function ConnectionProfile({connection,data,jobs,busy,testing,canConfigure,canRestore,pendingPlans,canRunPlan,artifactChecks,checkingBackup,summaryAvailable=false,downloadAvailable=false,deletionAvailable=false,actor,scopes,onArtifactChanged,onRefresh,name,onTest,onEdit,onCreatePlan,onEditPlan,onRunPlan,onJob,onCheckBackup,onRestore}:Props){
   const summary=useQuery({queryKey:['connection-summary',actor,connection.id,connection.revision],queryFn:()=>api<ConnectionSummary>(`/connections/${connection.id}/summary`),enabled:summaryAvailable&&!!actor&&scopes.includes('read'),retry:false,refetchInterval:query=>query.state.error instanceof ApiError&&query.state.error.status===404?false:10000})
   const full=summaryAvailable&&!summary.isError&&summary.data?.scope==='all-recorded-history'&&summary.data.snapshots?.scope==='metadata-records'?summary.data:null

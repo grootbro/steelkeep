@@ -1,4 +1,12 @@
-# README screenshots
+# README artwork
+
+The [README poster](readme-poster.png) is a 1600 × 960 composition of the original
+Steelkeep lockup, Inter and a level crop of the dashboard screenshot below. The
+[poster workflow](https://github.com/grootbro/steelkeep/actions/runs/48625433279)
+renders the composition in isolated Chromium. The poster in the README links to
+the full dashboard capture.
+
+## Full dashboard captures
 
 The two 1440 × 1323 PNG files are direct captures of the compiled Steelkeep
 dashboard in Chromium. They use matching light and dark themes and show the

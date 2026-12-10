@@ -1,42 +1,6 @@
-# Interface references and adapted material
+# Third-party notices
 
-## Databasement
-
-Steelkeep's dashboard composition and operation-list structure are adapted from Databasement's
-MIT-licensed views, rewritten for React/TanStack Start. Retention selection semantics
-are adapted from its retention action, rewritten in TypeScript. Source commit:
-`e7535032de8570f97b982c857b809caa7f1f4a24`.
-
-- resources/views/livewire/dashboard.blade.php
-- resources/views/livewire/dashboard/snapshots-card.blade.php
-- resources/views/livewire/dashboard/storage-card.blade.php
-- resources/views/livewire/dashboard/success-rate-card.blade.php
-- resources/views/livewire/dashboard/jobs-activity-chart.blade.php
-- resources/views/livewire/dashboard/latest-jobs.blade.php
-- resources/views/livewire/dashboard/job-status-grid.blade.php
-- resources/views/livewire/dashboard/storage-distribution-chart.blade.php
-- resources/views/livewire/database-server/show.blade.php (profile composition, rewritten in React)
-- resources/views/livewire/database-server/_backup-form.blade.php (plan summary and configuration hierarchy)
-- resources/views/livewire/configuration/_tabs.blade.php
-- resources/views/components/configuration-header.blade.php
-- resources/views/livewire/snapshot/index.blade.php
-- resources/views/livewire/snapshot/_filters.blade.php
-- resources/views/partials/job-logs-modal.blade.php (operation detail hierarchy)
-- app/Actions/Snapshot/ApplyRetentionPoliciesAction.php (latest-N/GFS selection semantics)
-
-The React/Inertia source at `5037c63dbde6e539b01dc0a142af7a2eb753b80d` informed the
-December operational UI pass. The job summary and log rows follow
-`resources/js/components/job-logs/job-logs-header.tsx` and
-`resources/js/components/job-logs/log-row.tsx`. The route summary in the restore
-dialog follows `resources/js/components/restore/restore-summary.tsx`.
-The dashboard uses the chart, linked latest-job rows and status-grid patterns in
-`resources/js/components/dashboard/charts.tsx`, `resources/js/components/latest-jobs.tsx`
-and `resources/js/components/dashboard/job-status-grid.tsx`. The local worker's
-periodic reconciliation was informed by `app/Console/Commands/RecoverStuckJobsCommand.php`.
-The filters and paging follow `resources/js/components/filtered-index-header.tsx`
-and `resources/js/components/ui/pagination.tsx`.
-
-Upstream: https://github.com/David-Crty/databasement
+## Interface and retention material
 
 MIT License
 
@@ -58,13 +22,6 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-## Salt.md
-
-Reviewed as a secondary interaction/technology reference, including navigation, neutral
-surface hierarchy, local font delivery and workspace context. No Salt.md source code or
-assets have been copied into Steelkeep. The inspected local source is AGPL-3.0, commit
-`82c727943020d7d8a5e03c33db7aa73be1375898`, upstream https://github.com/saltmd/salt.md.
 
 ## Fonts
 

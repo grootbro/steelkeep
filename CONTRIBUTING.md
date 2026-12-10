@@ -1,6 +1,6 @@
 # Contributing
 
-Steelkeep is an alpha TypeScript application using TanStack Start, Elysia, PostgreSQL metadata and S3-compatible archives. Start with README.md and docs/architecture.md; check docs/databasement-parity.md for implemented behavior and remaining work.
+Steelkeep is an alpha TypeScript application using TanStack Start, Elysia, PostgreSQL metadata and S3-compatible archives. Start with [the README](README.md) and [architecture](docs/architecture.md). [Capabilities](docs/capabilities.md) lists implemented behavior and remaining work.
 
 Keep changes focused. REST and MCP must call the same application services. Native tools run only in the worker. Preserve source/target identity guards, durable request keys, secret redaction and uncertain-outcome reservations. Never replace actual progress with optimistic success.
 

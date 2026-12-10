@@ -1,7 +1,7 @@
 # Interface quality pass
 
-Scope: preserve Steelkeep's original PNG brand, Inter, Milk/Graphite/Violet and
-Databasement operational composition while fixing everyday interaction defects.
+The interface quality pass addressed navigation, appearance, form controls and
+modal behavior within Steelkeep's Milk/Graphite/Violet workspace.
 No runtime or browser runs on the owner's Mac. The Drive release was merged before this focused UI checkpoint. Production
 publication belongs to the root release process.
 

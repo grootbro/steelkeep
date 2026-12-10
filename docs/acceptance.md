@@ -169,7 +169,7 @@ assertions alone were not counted as execution.
 | Requirement | Necessary evidence | Current status |
 | --- | --- | --- |
 | Start + Elysia + TanStack DB | Current install/build/typecheck, real route data and stale/error states | Install/build/typecheck and route smoke passed; broader UX/state acceptance pending |
-| Reference-quality UI | Desktop/mobile comparison against Databasement and Salt, keyboard/modal states | Functional UI recovery/render passed; visual/responsive/a11y acceptance pending |
+| Operational UI | Desktop and mobile layouts, keyboard navigation and modal states | Functional UI recovery and rendering passed. Visual, responsive and accessibility acceptance remained pending at this checkpoint. |
 | PostgreSQL 17 | Native recovery plus independent schema/data/sequence checks and adverse cases | Local MCP/UI plus selected cancellation, SIGKILL/restart and S3 failure/retry cases passed; full fault/partial-write matrix pending |
 | MariaDB 11 | Native InnoDB recovery with exact client/server constraints | Local MCP and real UI recovery passed; native adverse cases pending |
 | MySQL 8 | Independent MySQL client/server pipeline, exact types/constraints and auto-increment | MySQL 8.0.46 native MCP passed 1 test / 63 assertions; broader fault/UI profile pending |
@@ -297,7 +297,7 @@ Temporary metadata databases and fresh S3 buckets were independently absent afte
 
 Schema11/PlanBrowser: both TypeScript configurations,90 default tests/755assertions on `681c9eaa…`; a fixture-actor-only correction `045524e3…` passed106 actual PostgreSQL/S3 assertions (four manual and one policy conditional deletes, protection/expiry/lock barriers, ambiguity and no manual retries).26 browser cases covered plan pages/filters and deletion flows. Final UI-only `ef8bae643ac1…` passed TSC and two cleanup navigation cases, with mobile history at89px. Dedicated real Bun HTTP socket-disconnect/credential-expiry proof passed27 assertions on committed570f121 plus its test-only overlay; see snapshot-downloads.md for exact scope.
 
-The owner then authorized a publicly accessible server installation. Its exact source remained unchanged through the production build. Public TLS/auth/assets passed desktop/mobile smoke; a real deployed PostgreSQL backup/upload/HTTPS-download SHA check and explicit conditional cleanup passed. Temporary synthetic data was removed and owner setup was left to the user. See [server installation](server-installation.md); no claim of full Databasement parity, all-engine deployment readiness or a user-data restore is made.
+The owner then authorized a publicly accessible server installation using the same source revision. TLS, authentication and asset loading passed desktop and mobile smoke checks. A deployed PostgreSQL backup was uploaded, downloaded over HTTPS, verified by SHA-256 and removed through conditional cleanup. The fixture data was removed and the user retained control of owner setup. This checkpoint covers that PostgreSQL flow. Other engines and production-data restores require separate evidence. See [server installation](server-installation.md).
 
 ## Eight server runtime profiles
 

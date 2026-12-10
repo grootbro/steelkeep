@@ -1,4 +1,4 @@
-/* Composition adapted from Databasement's MIT dashboard views; see THIRD-PARTY-NOTICES.md. */
+/* Overview layout. See THIRD-PARTY-NOTICES.md for applicable attribution. */
 .dashboard{
   display:flex;flex-direction:column;gap:24px;min-width:0;
   --job-succeeded:#34c59c;--job-failed:#ed8193;--job-running:#e4bd6c;--job-queued:#80b7e7;

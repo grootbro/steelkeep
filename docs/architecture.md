@@ -4,9 +4,9 @@ TanStack Start owns the web application; Elysia owns REST/OpenAPI/MCP and applic
 PostgreSQL metadata, Kysely, pg-boss, isolated worker CLI, S3-compatible artifacts.
 Required engines: PostgreSQL, MySQL, MariaDB, MongoDB, SQLite, Redis, ClickHouse and SQL Server. Shared adapter contracts, profile-specific consistency and validation. Never imply an untested version is supported.
 
-Databasement is the primary operational interface reference; adapted MIT material is
-attributed in THIRD-PARTY-NOTICES.md. Salt.md supplied interaction ideas only.
-The design specification is in DESIGN.md.
+The [design specification](../DESIGN.md) describes the workspace and recovery
+flows. See the [capability ledger](capabilities.md) for current behavior and
+remaining work.
 
 ## Installation health and recovery evidence
 
