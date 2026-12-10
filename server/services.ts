@@ -40,6 +40,9 @@ export function databaseClient(c:DatabaseConfig,s:DbSecret){
   allowedHost(c.host)
   return new pg.Client({host:c.host,port:c.port,database:c.database,user:c.user,password:s.password,ssl:c.tls?{rejectUnauthorized:true}:false,connectionTimeoutMillis:5000,statement_timeout:10000,query_timeout:12500})
 }
+async function databaseClock(db:Kysely<Schema>){
+ return (await sql<{now:Date}>`SELECT clock_timestamp() AS now`.execute(db)).rows[0].now
+}
 export function nextOccurrence(cron:string,timezone:string,after=new Date()):Date{
   try{
    const formatter=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'})
@@ -74,7 +77,7 @@ export function upcomingOccurrences(cron:string|null,timezone:string,after=new D
 }
 export function safeRun(run:Selectable<Schema['runs']>){const {execution_token:_,review_fingerprint:__,...safe}=run;return safe}
 export function validId(id:string){if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id))throw new AppError('INVALID_ID','Use a valid UUID.');return id}
-function requestKey(key:string){if(key.length<16||key.length>160||/[\r\n\0]/.test(key))throw new AppError('INVALID_REQUEST_KEY','Use a request key of 16 to 160 characters.');return key}
+function requestKey(key:string){if(key.length<16||key.length>160||/[\r\n\0]/.test(key))throw new AppError('INVALID_REQUEST_KEY','Use a request key of 16 to 160 characters.');if(key.startsWith('schedule:'))throw new AppError('INVALID_REQUEST_KEY','Use a request key outside the reserved scheduler namespace.');return key}
 
 export type ConnectionRow=Selectable<Schema['connections']>
 export async function lockConnections(db:Kysely<Schema>,ids:string[]){
@@ -292,11 +295,12 @@ export class Services {
  async createPlan(input:PlanInput,actor='installation-owner'){
   if(!input.name.trim())throw new AppError('INVALID_PLAN','Enter a plan name.')
   try{new Intl.DateTimeFormat('en',{timeZone:input.timezone}).format()}catch{throw new AppError('INVALID_TIMEZONE','Choose an IANA timezone.')}
-  const id=randomUUID(),cron=input.cron?.trim()||null,next=cron?nextOccurrence(cron,input.timezone):null
+  const id=randomUUID(),cron=input.cron?.trim()||null
   return this.db.transaction().execute(async trx=>{
    const connections=await lockConnections(trx,[input.sourceId,input.storageId]),source=connections.get(input.sourceId.toLowerCase())!,storage=connections.get(input.storageId.toLowerCase())!
    if(!isSourceKind(source.kind)||!isStorageKind(storage.kind)||source.config.restoreTarget||source.config.importedArchive||storage.config.readOnly)throw new AppError('INVALID_PLAN','Choose an active backup source and S3 or Google Drive storage.')
    await assertDriveStorageOutsideSource(this.db,source,storage,AbortSignal.timeout(30000))
+   const next=cron?nextOccurrence(cron,input.timezone,await databaseClock(trx)):null
    await trx.insertInto('plans').values({id,name:input.name.trim(),source_id:source.id,storage_id:storage.id,cron,timezone:input.timezone,enabled:true,next_due:next}).execute();await audit(trx,actor,'plan.created',id)
    return {id,nextDue:next}
   })
@@ -304,9 +308,22 @@ export class Services {
  async updatePlan(id:string,input:PlanUpdateInput,actor='installation-owner'){
   if(!input.name.trim())throw new AppError('INVALID_PLAN','Enter a plan name.')
   validId(id);try{new Intl.DateTimeFormat('en',{timeZone:input.timezone}).format()}catch{throw new AppError('INVALID_TIMEZONE','Choose an IANA timezone.')}
-  const cron=input.cron?.trim()||null,next=input.enabled&&cron?nextOccurrence(cron,input.timezone):null
-  const row=await this.db.transaction().execute(async trx=>{const current=await trx.selectFrom('plans').selectAll().where('id','=',id).forUpdate().executeTakeFirst();if(current?.retention_enabled&&current.timezone!==input.timezone)throw new AppError('RETENTION_POLICY_ENABLED','Disable cleanup before changing the timezone used by its retention periods.',409);const row=await trx.updateTable('plans').set({name:input.name.trim(),cron,timezone:input.timezone,enabled:input.enabled,next_due:next}).where('id','=',id).returningAll().executeTakeFirst();if(row)await audit(trx,actor,input.enabled?'plan.updated':'plan.paused',id);return row})
-  if(!row)throw new AppError('NOT_FOUND','Plan not found.',404)
+  const cron=input.cron?.trim()||null
+  const row=await this.db.transaction().execute(async trx=>{
+   const current=await trx.selectFrom('plans').selectAll().where('id','=',id).forUpdate().executeTakeFirst()
+   if(!current)throw new AppError('NOT_FOUND','Plan not found.',404)
+   if(current.retention_enabled&&current.timezone!==input.timezone)throw new AppError('RETENTION_POLICY_ENABLED','Disable cleanup before changing the timezone used by its retention periods.',409)
+   let next:Date|null=null
+   if(input.enabled&&cron){
+    // Preserve a due slot when saving a plan without changing its schedule.
+    next=current.enabled&&current.cron===cron&&current.timezone===input.timezone&&current.next_due
+      ?current.next_due
+      :nextOccurrence(cron,input.timezone,await databaseClock(trx))
+   }
+   const updated=await trx.updateTable('plans').set({name:input.name.trim(),cron,timezone:input.timezone,enabled:input.enabled,next_due:next}).where('id','=',id).returningAll().executeTakeFirstOrThrow()
+   await audit(trx,actor,input.enabled?'plan.updated':'plan.paused',id)
+   return updated
+  })
   return {...retainedPlanDto(row),upcoming:row.enabled?upcomingOccurrences(row.cron,row.timezone):[],missed_policy:'skip' as const,overlap_policy:'skip' as const}
  }
  async runBackup(planId:string,key:string,actor='installation-owner'){
@@ -403,7 +420,12 @@ export class Services {
  }
  async artifacts(){
   const rows=await this.db.selectFrom('artifacts').select(['id','run_id','source_id','storage_id','object_key','size','sha256','engine','server_version','tool_version','created_at','availability','checked_at','retention_locked','deletion_state','deleted_at','comment','comment_revision','commented_at']).orderBy('created_at','desc').limit(100).execute()
-  return Promise.all(rows.map(async row=>({...row,last_restore:await this.db.selectFrom('runs').select(['status','validation','finished_at']).where('artifact_id','=',row.id).where('type','=','restore').orderBy('created_at','desc').executeTakeFirst()??null})))
+  if(!rows.length)return []
+  const restores=await this.db.selectFrom('runs').distinctOn('artifact_id').select(['artifact_id','status','validation','finished_at'])
+   .where('type','=','restore').where('artifact_id','in',rows.map(row=>row.id))
+   .orderBy('artifact_id').orderBy('created_at','desc').orderBy('id','desc').execute()
+  const latest=new Map(restores.map(({artifact_id,...restore})=>[artifact_id,restore]))
+  return rows.map(row=>({...row,last_restore:latest.get(row.id)??null}))
  }
  async cancel(id:string,actor='installation-owner'){
   validId(id)
@@ -411,9 +433,11 @@ export class Services {
    const run=await trx.selectFrom('runs').selectAll().where('id','=',id).forUpdate().executeTakeFirst()
    if(!run)throw new AppError('NOT_FOUND','Job not found.',404)
    if(!['queued','running','cancelling'].includes(run.status))throw new AppError('JOB_FINISHED','This job has already finished.',409)
-   await trx.updateTable('runs').set({cancel_requested:true,status:run.status==='queued'?'cancelled':'cancelling',finished_at:run.status==='queued'?new Date():null}).where('id','=',id).execute()
-   if(run.status==='queued')await trx.deleteFrom('target_blocks').where('run_id','=',id).execute()
-   await trx.insertInto('events').values({run_id:id,phase:run.status==='queued'?'cancelled':'cancelling',message:run.status==='queued'?'Queued operation cancelled before execution.':'Cancellation requested; waiting for confirmed process termination.'}).execute();await audit(trx,actor,'job.cancel.requested',id)
+   if(run.status==='cancelling')return
+   const queued=run.status==='queued'
+   await trx.updateTable('runs').set({cancel_requested:true,status:queued?'cancelled':'cancelling',...(queued?{phase:'cancelled',finished_at:sql<Date>`clock_timestamp()`}:{})}).where('id','=',id).execute()
+   if(queued)await trx.deleteFrom('target_blocks').where('run_id','=',id).execute()
+   await trx.insertInto('events').values({run_id:id,phase:queued?'cancelled':'cancelling',message:queued?'Queued operation cancelled before execution.':'Cancellation requested; waiting for confirmed process termination.'}).execute();await audit(trx,actor,'job.cancel.requested',id)
   });return this.job(id)
  }
  async overview(){

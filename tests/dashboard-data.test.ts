@@ -1,5 +1,6 @@
 import {test,expect} from 'bun:test'
 import {activityDays,activityScale,recentStorage} from '../src/dashboard-data'
+import {isBackupPlanSource,isBackupPlanStorage} from '../src/plan-connections'
 import type {Artifact,Connection,Job,Overview} from '../src/state'
 
 const base:Overview={jobs:[],connections:[],plans:[],backups:[],serverTime:'2026-11-01T00:15:00Z'}
@@ -26,4 +27,18 @@ test('volume shares preserve exact byte totals and exclude deleted tombstones',(
   expect(storage.total).toBe(9007199254740995n)
   expect(storage.rows[0].size).toBe(storage.total)
   expect(storage.share(storage.rows[0].size)).toBe(100)
+})
+
+test('backup setup accepts live sources and writable volumes, excluding recovery-only connections',()=>{
+  const connections=[
+    {id:'db',kind:'postgres',config:{}},
+    {id:'drive-source',kind:'google_drive',config:{}},
+    {id:'restore-target',kind:'postgres',config:{restoreTarget:true}},
+    {id:'imported-source',kind:'postgres',config:{importedArchive:true}},
+    {id:'s3',kind:'s3',config:{}},
+    {id:'drive-storage',kind:'google_drive_storage',config:{}},
+    {id:'read-only-drive',kind:'google_drive_storage',config:{readOnly:true}},
+  ] as Connection[]
+  expect(connections.filter(isBackupPlanSource).map(connection=>connection.id)).toEqual(['db','drive-source'])
+  expect(connections.filter(isBackupPlanStorage).map(connection=>connection.id)).toEqual(['s3','drive-storage'])
 })

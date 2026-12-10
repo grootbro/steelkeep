@@ -116,8 +116,10 @@ export class DatabaseSession {
       await this.query("SET bytea_output TO 'hex'")
       await this.query("SET lc_monetary TO 'C'")
     }else{
+      // Match the native MySQL client when the connection explicitly opts out of TLS.
       this.maria=await mysql.createConnection({host:this.config.host,port:this.config.port,database:this.config.database,user:this.config.user,password:this.secret.password,
-        ssl:this.config.tls?{rejectUnauthorized:true,verifyIdentity:true}:undefined,connectTimeout:5000,multipleStatements:false,supportBigNumbers:true,bigNumberStrings:true,dateStrings:true,timezone:'Z'})
+        ssl:this.config.tls?{rejectUnauthorized:true,verifyIdentity:true}:undefined,allowPublicKeyRetrieval:this.engine==='mysql'&&this.config.tls===false,
+        connectTimeout:5000,multipleStatements:false,supportBigNumbers:true,bigNumberStrings:true,dateStrings:true,timezone:'Z'})
       this.maria.on('error',this.connectionLost)
       await this.query("SET time_zone = '+00:00'")
       if(this.engine==='mysql')await this.query('SET SESSION information_schema_stats_expiry=0')
@@ -157,6 +159,7 @@ export class DatabaseSession {
     }
     // The independent native dump and manifest must observe the same state.
     // This explicit global read lock needs RELOAD; release in finally, never background.
+    await this.query('SET SESSION lock_wait_timeout=30')
     await this.query('FLUSH TABLES WITH READ LOCK');this.locked=true
     return undefined
   }
@@ -243,20 +246,24 @@ export class DatabaseSession {
       routines:await this.query(`SELECT n.nspname AS schema,p.proname AS name,pg_get_function_identity_arguments(p.oid) AS arguments,pg_get_functiondef(p.oid) AS definition FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE ${namespace} AND p.prokind IN ('f','p') AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.objid=p.oid AND d.classid='pg_proc'::regclass AND d.deptype='e') ORDER BY n.nspname,p.proname,arguments`),
       enums:await this.query(`SELECT n.nspname AS schema,t.typname AS name,e.enumlabel,e.enumsortorder FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid JOIN pg_namespace n ON n.oid=t.typnamespace WHERE ${namespace} ORDER BY n.nspname,t.typname,e.enumsortorder`)
     }
-    const data:Record<string,unknown>={},sequences:Record<string,unknown>={}
+    const data:Record<string,unknown>={}
     for(const table of tables){
       const name=`${pgName(String(table.schema))}.${pgName(String(table.name))}`
       if(table.kind==='m'&&!table.relispopulated){data[name]={state:'unpopulated'};continue}
       const [row]=await this.query(`SELECT count(*)::text AS rows,COALESCE(sum(('x'||substr(md5(row_to_json(t)::text),1,16))::bit(64)::bigint),0)::text AS hash_a,COALESCE(sum(('x'||substr(md5(row_to_json(t)::text),17,16))::bit(64)::bigint),0)::text AS hash_b FROM ${name} AS t`)
       data[name]=row
     }
-    const seqs=await this.query(`SELECT n.nspname AS schema,c.relname AS name,s.seqstart::text,s.seqincrement::text,s.seqmax::text,s.seqmin::text,s.seqcache::text,s.seqcycle FROM pg_sequence s JOIN pg_class c ON c.oid=s.seqrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE ${namespace} ORDER BY n.nspname,c.relname`)
+    return {format:1,...identity,objects:Object.fromEntries(Object.entries(objects).map(([key,value])=>[key,digest(value)])),data,sequences:await this.pgSequences()}
+  }
+  protected async pgSequences(){
+    const sequences:Record<string,unknown>={}
+    const seqs=await this.query(`SELECT n.nspname AS schema,c.relname AS name,s.seqstart::text,s.seqincrement::text,s.seqmax::text,s.seqmin::text,s.seqcache::text,s.seqcycle FROM pg_sequence s JOIN pg_class c ON c.oid=s.seqrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname<>'information_schema' AND n.nspname !~ '^pg_' ORDER BY n.nspname,c.relname`)
     for(const seq of seqs){
       const name=`${pgName(String(seq.schema))}.${pgName(String(seq.name))}`
       const [state]=await this.query(`SELECT last_value::text,is_called FROM ${name}`)
       sequences[name]={...seq,...state}
     }
-    return {format:1,...identity,objects:Object.fromEntries(Object.entries(objects).map(([key,value])=>[key,digest(value)])),data,sequences}
+    return sequences
   }
   private async myManifest(identity:Identity):Promise<Manifest>{
     // An unqualified SQL dump cannot safely rebind arbitrary cross-database code.
@@ -290,7 +297,10 @@ export class DatabaseSession {
     if(this.closed)return
     this.closed=true
     this.signal?.removeEventListener('abort',this.abort)
-    try{if(this.locked)await this.finishSnapshot()}finally{await this.postgres?.end();await this.maria?.end()}
+    // A timed-out MySQL command can still run on the server. Closing the socket
+    // releases its session locks without waiting for a queued COM_QUIT.
+    this.maria?.destroy()
+    await this.postgres?.end()
   }
 }
 

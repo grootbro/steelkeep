@@ -28,8 +28,8 @@ export class NativeAdapter extends DatabaseSession implements EngineAdapter {
       await phase('dumping',this.engine==='postgres'?'Creating a PostgreSQL archive from the exported source snapshot.':'Creating an SQL archive while the explicit source read lock keeps data and validation aligned.')
       if(this.engine==='postgres'){
         await runTool(tool.binary,[...credentials.args,'--format=custom','--no-owner','--no-acl','--no-tablespaces','--snapshot',snapshot!,'--file',file],{signal,env:credentials.env})
-        const after=await this.manifest()
-        if(digest(manifest.sequences)!==digest(after.sequences))throw new AppError('SOURCE_CHANGED','Sequence state changed during the dump. Retry while source writes are quiescent.')
+        await this.identity()
+        if(digest(manifest.sequences)!==digest(await this.pgSequences()))throw new AppError('SOURCE_CHANGED','Sequence state changed during the dump. Retry while source writes are quiescent.')
       }else{
         const flags=['--single-transaction','--skip-lock-tables','--skip-add-locks','--skip-add-drop-table','--skip-triggers','--skip-routines','--skip-events','--hex-blob','--quick','--default-character-set=utf8mb4']
         if(this.engine==='mysql')flags.push('--no-tablespaces','--set-gtid-purged=OFF','--column-statistics=0')

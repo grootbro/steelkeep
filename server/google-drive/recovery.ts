@@ -120,8 +120,6 @@ export class GoogleDriveRecovery{
   if(folder.trashed||folder.mimeType!=='application/vnd.google-apps.folder')throw invalid()
   const page=await client.children(folder.id,{...(folder.driveId?{driveId:folder.driveId}:{}),...(pageToken?{pageToken}:{})})
   const items=page.files.flatMap(file=>{
-   const properties=recoveryProperties(file)
-   if(properties.steelkeepArchive!=='1')return []
    try{const value=validateRecoveryArchiveFile(file,folder.id);return [{...value,portable:true as const,verification:'metadata-only' as const}]}catch(error){if(error instanceof AppError)return [];throw error}
   })
   return {items,nextPageToken:page.nextPageToken??null,verification:'metadata-only' as const,notice:'Listed metadata is not a verified recovery. Import downloads and hashes the complete archive before adoption.'}

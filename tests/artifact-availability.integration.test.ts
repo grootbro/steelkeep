@@ -6,6 +6,7 @@ import {config} from '../server/config'
 import {Services} from '../server/services'
 import {createApp} from '../server/app'
 import {allScopes} from '../server/auth'
+import {AppError} from '../server/security'
 import {probeArtifactAvailability,type AvailabilityObservation,type HeadResponse} from '../server/artifact-availability'
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client'
 
@@ -42,6 +43,13 @@ test('only an authoritative 404 is missing; denied and failing requests stay unk
   expect(result.checks.objectExists).toBe(status===404?false:null)
   expect(JSON.stringify(result)).not.toContain(secret)
  }
+})
+test('Drive observations detect missing, moved and same-size changed archives',async()=>{
+ const sizeAndMetadata={ContentLength:100,Metadata:{sha256:expected.sha256}}
+ expect(await observe(async()=>({...sizeAndMetadata,contentSha256:'b'.repeat(64)}))).toMatchObject({availability:'changed',reason:'content_sha256_mismatch',checks:{sizeMatches:true,metadataSha256Matches:true}})
+ expect(await observe(async()=>({...sizeAndMetadata,contentSha256:expected.sha256}))).toMatchObject({availability:'present',verification:'object-head-only'})
+ expect(await observe(async()=>{throw new AppError('GOOGLE_DRIVE_NOT_FOUND','Synthetic 404',404)})).toMatchObject({availability:'missing',reason:'object_not_found'})
+ expect(await observe(async()=>{throw new AppError('DRIVE_ARCHIVE_MOVED','Synthetic move',409)})).toMatchObject({availability:'changed',reason:'archive_moved'})
 })
 test('unusable size stays unknown despite an existing object and matching metadata digest',async()=>{
  const result=await observe(async()=>({Metadata:{sha256:expected.sha256}}))

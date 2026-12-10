@@ -167,10 +167,34 @@ test('archive publication reconciles a lost upload response without starting ano
   return json(record)
  })
  expect(await drive.uploadOrReconcileFile(input)).toEqual(record)
- expect(calls).toEqual([['POST','/upload/drive/v3/files'],['PUT','/upload/drive/v3/files'],['GET','/drive/v3/files/'+id]])
+ expect(calls).toEqual([['POST','/upload/drive/v3/files'],['PUT','/upload/drive/v3/files'],['PUT','/upload/drive/v3/files'],['GET','/drive/v3/files/'+id]])
  loseBody=true
  expect(await drive.uploadOrReconcileFile(input)).toEqual(record)
- expect(calls.slice(3)).toEqual(calls.slice(0,3))
+ expect(calls.slice(4)).toEqual([calls[0]!,calls[1]!,calls[3]!])
  record=fixture({properties:{artifactId:'other-artifact'}})
  await expect(drive.uploadOrReconcileFile(input)).rejects.toMatchObject({code:'GOOGLE_DRIVE_WRITE_UNCERTAIN'})
+})
+
+test('interrupted archive uploads continue from the original session’s acknowledged byte',async()=>{
+ const chunk=4*1024*1024,total=chunk+3,body=new Blob([new Uint8Array(total)])
+ const location='https://www.googleapis.com/upload/drive/v3/files?upload_id=synthetic'
+ for(const received of [0,chunk/2]){
+  const ranges:string[]=[];let sessions=0
+  const drive=client(async(url,init)=>{
+   if(init?.method==='POST'){sessions++;return new Response(null,{headers:{location}})}
+   expect(init?.method).toBe('PUT');expect(String(url)).toBe(location)
+   const range=new Headers(init?.headers).get('content-range')!
+   ranges.push(range)
+   if(ranges.length===1)return new Response(null,{status:503})
+   if(range===`bytes */${total}`){
+    expect(init?.body).toBeUndefined();expect(new Headers(init?.headers).get('content-length')).toBe('0')
+    return new Response(null,{status:308,headers:received?{range:`bytes=0-${received-1}`}:{}})
+   }
+   if(!received&&ranges.length===3)return new Response(null,{status:308,headers:{range:`bytes=0-${chunk-1}`}})
+   return json(fixture({size:String(total)}))
+  })
+  expect((await drive.uploadOrReconcileFile({id,parentId,name:'sample.txt',mimeType:'text/plain',body})).size).toBe(String(total))
+  const remaining=received?[`bytes ${received}-${total-1}/${total}`]:[`bytes 0-${chunk-1}/${total}`,`bytes ${chunk}-${total-1}/${total}`]
+  expect(ranges).toEqual([`bytes 0-${chunk-1}/${total}`,`bytes */${total}`,...remaining]);expect(sessions).toBe(1)
+ }
 })

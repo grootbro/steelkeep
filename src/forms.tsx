@@ -1,12 +1,12 @@
 import {Link} from '@tanstack/react-router'
 import {GoogleDriveConnectionForm} from './google-drive'
-import {isStorageKind} from '../shared/connections'
 import {Fragment,useState,type FormEvent} from 'react'
 import {Archive,ArrowDownToLine,ArrowRight,CheckCircle2,Clock,Database,HardDrive,LockKeyhole,ShieldAlert} from 'lucide-react'
 import {api,ApiError,type Artifact,type Connection,type Job,type Plan,type RestoreIntent} from './state'
 import {Badge,bytes,date,Submit} from './ui'
 import {engineName,engineProfiles} from '../shared/engines'
 import {useRestoreRequests} from './restore-requests'
+import {isBackupPlanSource,isBackupPlanStorage} from './plan-connections'
 import './forms.css'
 
 const sourceRequirements:Record<string,string>={
@@ -93,7 +93,7 @@ export function ConnectionForm({connection,onDone,onReload,connections=[],scopes
           {kind==='redis'?<label>Logical database<input name="dbIndex" type="number" min={0} max={15} defaultValue={Number(c.dbIndex??0)} disabled={editing} required/></label>:<label>Database<input name="database" maxLength={63} required disabled={editing} defaultValue={String(c.database??'')} placeholder="app"/></label>}
           <div className="field-pair"><label>Username<input name="user" maxLength={80} defaultValue={String(c.user??(kind==='redis'?'default':''))} required autoComplete="off"/></label><label>{editing?'New password':'Password'}<input name="password" maxLength={1024} type="password" required={!editing} autoComplete="new-password" placeholder={editing?'Leave blank to keep the saved password':undefined}/></label></div>
           {kind==='mongodb'&&<label>Authentication database<input name="authDatabase" defaultValue={String(c.authDatabase??'admin')} disabled={editing} maxLength={63} required/></label>}
-          <label className="checkbox"><input type="checkbox" name="tls" defaultChecked={editing?c.tls===true:true}/>Verify TLS certificate</label><p className="form-hint">Use the address reachable from the Steelkeep server and worker. It must be included in the installation’s allowed hosts.</p>
+          <label className="checkbox"><input type="checkbox" name="tls" defaultChecked={editing?c.tls===true:true}/>Use verified TLS</label><p className="form-hint">Use the address reachable from the Steelkeep server and worker. It must be included in the installation’s allowed hosts.</p>
         </>}
         {target&&<p className="form-hint">{destinationRequirement(kind)}</p>}
       </div>
@@ -111,9 +111,9 @@ export function ConnectionForm({connection,onDone,onReload,connections=[],scopes
   </fieldset></form>
 }
 export function PlanForm({connections,plan,initialConnection,onDone}:{connections:Connection[];plan?:Plan;initialConnection?:Connection;onDone:()=>void}){
-  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[source,setSource]=useState(plan?.source_id??(initialConnection&&!isStorageKind(initialConnection.kind)&&!initialConnection.config.restoreTarget?initialConnection.id:'')),[storage,setStorage]=useState(plan?.storage_id??(initialConnection&&isStorageKind(initialConnection.kind)&&!initialConnection.config.readOnly?initialConnection.id:'')),[scheduled,setScheduled]=useState(!!plan?.cron)
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[source,setSource]=useState(plan?.source_id??(initialConnection&&isBackupPlanSource(initialConnection)&&!initialConnection.blocked?initialConnection.id:'')),[storage,setStorage]=useState(plan?.storage_id??(initialConnection&&isBackupPlanStorage(initialConnection)?initialConnection.id:'')),[scheduled,setScheduled]=useState(!!plan?.cron)
   const [cron,setCron]=useState(plan?.cron??'0 2 * * *'),[timezone,setTimezone]=useState(plan?.timezone??Intl.DateTimeFormat().resolvedOptions().timeZone)
-  const sources=connections.filter(c=>!isStorageKind(c.kind)&&!c.config.restoreTarget&&!c.config.importedArchive),volumes=connections.filter(c=>isStorageKind(c.kind)&&!c.config.readOnly)
+  const sources=connections.filter(isBackupPlanSource),volumes=connections.filter(isBackupPlanStorage)
   const sourceConnection=connections.find(connection=>connection.id===source),storageConnection=connections.find(connection=>connection.id===storage)
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(busy)return

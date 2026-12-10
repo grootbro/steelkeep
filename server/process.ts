@@ -1,5 +1,6 @@
 import {spawn} from 'node:child_process'
 import {open,stat} from 'node:fs/promises'
+import {StringDecoder} from 'node:string_decoder'
 import {AppError} from './security'
 
 const tools=new Set(['pg_dump','pg_restore','pg_dump18','pg_restore18','mysqldump','mysql','mariadb-dump','mariadb','mongodump','mongorestore','sqlite3','dotnet','clickhouse','clickhouse-client'])
@@ -25,6 +26,7 @@ export async function runTool(binary:string,args:string[],options:ToolOptions):P
         env:options.env,detached:true,stdio:[input?.fd??'ignore',output?.fd??(options.capture?'pipe':'ignore'),'pipe']
       })
       let timedOut=false,aborted=false,tooLarge=false,settled=false,stopping=false
+      const decoder=new StringDecoder('utf8')
       let text='',bytes=0,escalation:ReturnType<typeof setTimeout>|undefined
       const kill=(signal:NodeJS.Signals)=>{try{if(child.pid)process.kill(-child.pid,signal)}catch{}}
       const stop=()=>{
@@ -38,7 +40,7 @@ export async function runTool(binary:string,args:string[],options:ToolOptions):P
       child.stdout?.on('data',(chunk:Buffer)=>{
         bytes+=chunk.length
         if(bytes>Math.min(options.captureLimitBytes??16*1024,2*1024*1024)){tooLarge=true;stop();return}
-        text+=chunk.toString('utf8')
+        text+=decoder.write(chunk)
       })
       options.signal.addEventListener('abort',abort,{once:true})
       if(options.signal.aborted)abort()
@@ -54,7 +56,7 @@ export async function runTool(binary:string,args:string[],options:ToolOptions):P
         else if(aborted)reject(options.signal.reason instanceof AppError?options.signal.reason:new AppError('CANCELLED','Operation cancelled.'))
         else if(tooLarge||exitSignal==='SIGXFSZ')reject(new AppError('RESOURCE_LIMIT','The database operation exceeded its resource limit.'))
         else if(code!==0)reject(new AppError('DATABASE_TOOL_FAILED','The native database tool failed. Check client versions, permissions and available disk space.'))
-        else resolve(text.trim())
+        else resolve((text+decoder.end()).trim())
       })
     })
   } finally {await input?.close();await output?.close()}

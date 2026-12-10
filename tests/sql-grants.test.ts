@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test'
-import {mysqlGrantScope,mysqlRestoreGrantsSafe,mysqlMetadataPermissions} from '../server/engines/database'
+import {DatabaseSession,mysqlGrantScope,mysqlRestoreGrantsSafe,mysqlMetadataPermissions} from '../server/engines/database'
 
 const grant=(scope:string,permissions='SELECT, SHOW VIEW, TRIGGER, EVENT, EXECUTE')=>`GRANT ${permissions} ON ${scope} TO \`restore\`@\`%\``
 const usage=grant('*.*','USAGE')
@@ -55,4 +55,25 @@ test('metadata visibility recognizes old raw source grants and new escaped sourc
   const split=[grant('`source\\_mysql`.*','TRIGGER, EVENT, EXECUTE'),grant('`source_mysql`.*','SHOW VIEW, SELECT')]
   expect(mysqlMetadataPermissions(split,'source_mysql',false)).toBe(true)
   expect(mysqlMetadataPermissions([...split].reverse(),'source_mysql',false)).toBe(true)
+})
+
+test('MySQL and MariaDB bound the global read lock wait and disconnect if acquiring the lock fails',async()=>{
+  for(const engine of ['mysql','mariadb'] as const){
+    const commands:string[]=[]
+    let disconnected=0
+    const session=new DatabaseSession(engine,{host:'fixture',port:3306,database:'fixture',user:'fixture',tls:false,restoreTarget:false},{password:'fixture'})
+    Object.defineProperty(session,'maria',{value:{
+      query:async({sql}:{sql:string})=>{
+        commands.push(sql)
+        if(sql.startsWith('FLUSH'))throw new Error('Synthetic lock timeout')
+        return [[]]
+      },
+      destroy:()=>{disconnected++},
+      end:()=>{throw new Error('Graceful end would wait behind the unresolved query')}
+    }})
+    await expect(session.beginSnapshot()).rejects.toThrow('Synthetic lock timeout')
+    await session.close();await session.close()
+    expect(commands).toEqual(['SET SESSION lock_wait_timeout=30','FLUSH TABLES WITH READ LOCK'])
+    expect(disconnected).toBe(1)
+  }
 })

@@ -206,7 +206,11 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
   let opened=0,closed=0,descriptorReads=0,movingReads=0
   const client:Pick<GoogleDriveClient,'metadata'|'children'|'download'>={
    async metadata(id){const file=files.get(id);if(!file)throw new AppError('GOOGLE_DRIVE_NOT_FOUND','Synthetic file not found.',404);const copy=structuredClone(file);if(id===moving.archive.id&&++movingReads>1)copy.version='2';return copy},
-   async children(id,options){expect(id).toBe(folderId);expect(options?.pageToken).toBeUndefined();return {files:[structuredClone(first.archive),structuredClone(first.sidecar)]}},
+   async children(id,options){
+    expect(id).toBe(folderId);expect(options?.pageToken).toBeUndefined()
+    const inconsistent={...second.archive,appProperties:{sha256:'0'.repeat(64)}}
+    return {files:[structuredClone(inconsistent),structuredClone(first.archive),structuredClone(first.sidecar)]}
+   },
    async download(file){descriptorReads++;const item=[...fixtures.values()].find(value=>value.sidecar.id===file.id);if(!item)throw new Error('Only synthetic descriptors may use this injected reader.');return {size:item.descriptorContent.length,body:(async function*(){yield item.descriptorContent.subarray(0,11);yield item.descriptorContent.subarray(11)})(),close(){}}}
   }
   const recovery=new GoogleDriveRecovery(db,{client:()=>client,open:async(storage,fileId)=>{

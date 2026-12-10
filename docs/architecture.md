@@ -98,8 +98,10 @@ not establish file integrity. The UI shows check time and separate human-readabl
 validation. Full bytes are SHA-256 checked before restore writes. Pending browser backup keys
 are non-secret, actor-scoped session state and survive route changes/reload.
 
-MySQL's native no-TLS client requests a server RSA public key rather than relying on a warm
-caching_sha2_password cache; verified TLS remains the default. Manifest sessions disable
+When a MySQL connection explicitly disables TLS, both the driver and the native client
+can request the server RSA public key during `caching_sha2_password` authentication.
+That key is unauthenticated on a non-TLS connection. Use verified TLS across untrusted
+networks. Manifest sessions disable
 information_schema statistics expiry for current auto-increment values. PostgreSQL compares
 visible logical column ordinals because a native logical restore compacts dropped slots.
 The PG fixture now includes a dropped-column slot. The passing unit group includes manifest

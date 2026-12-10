@@ -170,7 +170,7 @@ export class GoogleDriveClient{
    try{return await read()}catch(failure){if(failure instanceof AppError&&failure.code==='GOOGLE_DRIVE_NOT_FOUND')throw error;throw failure}
   }
  }
- async uploadFile(input:NewFile&{mimeType:string;body:Blob|Uint8Array;modifiedTime?:string}){
+ async uploadFile(input:NewFile&{mimeType:string;body:Blob|Uint8Array;modifiedTime?:string},resumeInterrupted=false){
   if(input.mimeType.startsWith('application/vnd.google-apps.'))throw new AppError('GOOGLE_DRIVE_UNSUPPORTED_TYPE','Pre-generated identifiers cannot create or convert Google Workspace documents. Restore their exported file formats instead.',409)
   const metadata=this.newFile(input,input.mimeType),body=input.body instanceof Uint8Array?new Blob([new Uint8Array(input.body)]):input.body
   if(!(body instanceof Blob)||!Number.isSafeInteger(body.size)||body.size>this.limit)throw new AppError('GOOGLE_DRIVE_FILE_TOO_LARGE','The upload exceeds the bounded file limit.',409)
@@ -178,22 +178,30 @@ export class GoogleDriveClient{
   const url=new URL(uploads);url.searchParams.set('uploadType','resumable');url.searchParams.set('supportsAllDrives','true');url.searchParams.set('fields',fields)
   const started=await this.request(url,{method:'POST',headers:{'content-type':'application/json','x-upload-content-type':input.mimeType,'x-upload-content-length':String(body.size)},body:JSON.stringify(metadata)})
   const location=started.headers.get('location');await started.body?.cancel().catch(()=>{});if(!location)throw invalid();const session=sessionUrl(location)
-  let offset=0
+  let offset=0,recoveryAttempts=0
   do{
    this.options.signal.throwIfAborted();const end=Math.min(offset+chunkBytes,body.size),chunk=body.slice(offset,end),range=body.size?`bytes ${offset}-${end-1}/${body.size}`:'bytes */0'
-   const response=await this.request(session,{method:'PUT',headers:{'content-type':input.mimeType,'content-length':String(chunk.size),'content-range':range},body:chunk},[308])
+   let response:Response,probed=false
+   try{response=await this.request(session,{method:'PUT',headers:{'content-type':input.mimeType,'content-length':String(chunk.size),'content-range':range},body:chunk},[308])}
+   catch(error){
+    if(!resumeInterrupted||recoveryAttempts>=3||this.options.signal.aborted||!(error instanceof AppError)||!['GOOGLE_DRIVE_WRITE_UNCERTAIN','GOOGLE_DRIVE_CANCELLED'].includes(error.code))throw error
+    await pause(250*2**recoveryAttempts++,this.options.signal)
+    // Query the same session before sending any bytes whose outcome is unknown.
+    response=await this.request(session,{method:'PUT',headers:{'content-length':'0','content-range':`bytes */${body.size}`}},[308]).catch(()=>{throw error})
+    probed=true
+   }
    if(response.status!==308){
     const receipt=await json(response).catch(()=>{throw invalid()})
     return this.created(driveFile(receipt),input,input.mimeType,body.size)
    }
-   const received=response.headers.get('range');await response.body?.cancel().catch(()=>{});const match=received?.match(/^bytes=0-(\d+)$/),next=match?Number(match[1])+1:0
-   if(!Number.isSafeInteger(next)||next<=offset||next>end||next>=body.size)throw new AppError('GOOGLE_DRIVE_WRITE_UNCERTAIN','Google Drive did not confirm a safe upload offset. Reconcile the existing identifier before continuing.',409)
+   const received=response.headers.get('range');await response.body?.cancel().catch(()=>{});const match=received?.match(/^bytes=0-(\d+)$/),next=received===null?0:match?Number(match[1])+1:NaN
+   if(!Number.isSafeInteger(next)||next<offset||!probed&&next===offset||next>end||next>=body.size)throw new AppError('GOOGLE_DRIVE_WRITE_UNCERTAIN','Google Drive did not confirm a safe upload offset. Reconcile the existing identifier before continuing.',409)
    offset=next
   }while(offset<body.size)
   throw invalid()
  }
  async uploadOrReconcileFile(input:Parameters<GoogleDriveClient['uploadFile']>[0]){
-  try{return await this.uploadFile(input)}catch(error){
+  try{return await this.uploadFile(input,true)}catch(error){
    if(!(error instanceof AppError)||!['GOOGLE_DRIVE_WRITE_UNCERTAIN','GOOGLE_DRIVE_ID_CONFLICT','GOOGLE_DRIVE_INVALID_RESPONSE','GOOGLE_DRIVE_CANCELLED'].includes(error.code)||this.options.signal.aborted)throw error
    // One read of the original identifier; the caller must still verify the content checksum.
    const file=await this.metadata(input.id).catch(()=>{throw error})
