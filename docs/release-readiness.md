@@ -3,7 +3,7 @@
 Prepared as an alpha source release; no repository has been created, pushed or published by this checkpoint.
 
 - README now describes the product, eight bounded engine profiles, installation, owner setup, first backup, API/MCP and recovery/deletion behavior. Long historical development transcripts remain in the acceptance ledger rather than the landing page.
-- MIT license and Databasement attribution are present. Salt.md is an interaction reference; its AGPL code/assets were not copied. Original owner-supplied brand PNGs and font notices are retained. Optional Microsoft binaries keep their own terms and are not committed.
+- The repository includes the MIT license, [third-party notices](../THIRD-PARTY-NOTICES.md), original brand PNGs and font notices. Optional Microsoft binaries have separate terms and are distributed separately.
 - CONTRIBUTING.md and SECURITY.md describe focused changes, synthetic qualification and private vulnerability reporting without inventing an active support address.
 - Production Dockerfile includes the first-owner helper. Fresh-install instructions explicitly pull the metadata image before `--pull never`. Compose forwards SQLite/ClickHouse root settings, with explicit mount and optional MSSQL runtime-UID instructions.
 - Environment files, private runtime state, dependencies, build output, dumps and generated helper binaries are ignored. Build context also excludes helper bin/obj output. Unwired publication-key prototypes were preserved outside the release checkout.

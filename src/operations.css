@@ -1,4 +1,4 @@
-/* Databasement's compact subject/status rows, rewritten for Steelkeep's DTOs. */
+/* Compact operation rows and the job inspector. */
 .operation-table .operation-subject,.snapshot-subject{display:flex;align-items:flex-start;gap:11px;min-width:0}
 .operation-subject>div,.snapshot-subject>div{min-width:0}
 .operation-subject-link{display:block;max-width:260px;border:0;padding:0;background:none;color:var(--ink);text-align:left;font-size:13px;font-weight:550;line-height:1.6;white-space:normal;overflow-wrap:anywhere}

@@ -1,10 +1,10 @@
 # Steelkeep interface
 
-Mode: Operate. User-pinned reference: Databasement, not an independent minimalist reinterpretation. Previous muddy green palette is rejected and replaced.
+Mode: Operate. Steelkeep is a workspace for configuring backups, tracking jobs and reviewing recovery.
 
 ## Visual thesis
 
-A Milk/Graphite operational workspace: a quiet fixed sidebar, compact violet actions, large truthful summary numbers, a full-width activity chart, dense job history, and secondary status/storage panels. Inter follows the owner's brand book. Source: Databasement commit e7535032de8570f97b982c857b809caa7f1f4a24 (28 October 2026). Dashboard composition is adapted from its actual summary, activity, latest-jobs, status-grid and storage-distribution views. Steelkeep keeps its own navigation and recovery semantics.
+The Milk/Graphite workspace uses a quiet sidebar, compact violet actions and Inter. Overview leads with backup totals and a full-width activity chart. Recent jobs, per-source recovery evidence and storage data show what needs an operator's attention.
 
 ## Composition and navigation
 
@@ -25,21 +25,18 @@ All cards/charts derive from API DTOs. Summary counts/bytes use full artifact ag
 
 REST action success invalidates overview/jobs/detail queries; jobs use TanStack DB query-backed collection. No optimistic terminal state or made-up percentage. Job detail shows phase, timestamps, heartbeat, bounded safe validation metadata and event log. Stale heartbeat shows uncertainty. Run status vocabulary matches the API: queued, running, cancelling, succeeded, failed, cancelled, interrupted. The completed string is a phase, not a run status. Cancel requests wait for worker state; restore cancellation asks for explicit confirmation and explains that partial data and a blocked target are possible after writes begin.
 
-The Databasement React job viewer informed a compact header that groups operation
-status, metadata and cancellation ahead of timestamped phase/log rows. The native
-dialog owns the single scroll region. Restore shows the snapshot and destination
-together during selection and review. The confirmed view uses the reviewed server
-identity. These patterns were adapted from commit `5037c63dbde6e539b01dc0a142af7a2eb753b80d`.
+The job inspector groups operation status, metadata and cancellation in a compact
+header above timestamped phases and logs. The native dialog owns one scroll region.
+Restore shows the snapshot and destination together during selection and review.
+The confirmation shows the destination identity returned by the server review.
 
 Restore opens a protected native dialog: artifact context → choose matching-engine restore-only connection → server preflight → source/target review + warnings → explicit acknowledgement → start using intent and one stable idempotency key generated when that intent is prepared. An ambiguous network/server error preserves the review and key; retry recovers the same request result. Changing the destination is disabled while that result is unknown. The target identity is not user-supplied free SQL. Interrupted and blocked target states stay visible. Native dialog provides focus containment, escape handling and focus return. Mobile navigation and content tables retain native scroll behavior. Reduced-motion preference disables authored transitions.
 
 One visible Sun/Moon icon switches between light and dark on each viewport. The preference is shared by authentication and workspace screens through `steelkeep-theme`, with legacy authentication preference read as a fallback. There is no system-theme option. Use the supplied original PNG mark and lockups; never redraw the owner's database artwork or typeset a replacement wordmark.
 
-## Reference use and licensing
+## Attribution
 
-Databasement MIT reference informed dashboard composition, summary hierarchy, activity/status panels, source-storage-schedule grouping, snapshot context and job-log flow. This is TypeScript/React implementation, not copied Blade component code. Root repository attribution documents reference reuse.
-
-Salt.md theme source was read as the second reference, for consistent active/hover/focus vocabulary and panel semantics. No Salt AGPL source copied. Its paper/green palette and decorative effects do not override the requested Databasement direction.
+See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for applicable license notices and attribution.
 
 ## Validation boundary
 

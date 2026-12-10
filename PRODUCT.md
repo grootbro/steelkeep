@@ -24,11 +24,11 @@ TanStack Start + Elysia are user choices. TanStack DB is explicitly desired. Dur
 
 ## Brand Commitments
 
-Working name Steelkeep. Main functional AND visual reference is Databasement; the owner explicitly wants close reference fidelity, with some own notes, and permits licensed code adaptation. Salt.md is the second reference. Reject the previous muddy green palette. Keep branding subordinate to a rich, coherent operational product.
+Steelkeep uses its original database mark, a lowercase wordmark and the Milk/Graphite/Blue Violet palette. Compact tables, consistent controls and visible recovery evidence define the working interface. See [DESIGN.md](DESIGN.md).
 
 ## Evidence on Hand
 
-Current qualification is recorded in docs/server-runtime.md and docs/acceptance.md. Reference provenance is in THIRD-PARTY-NOTICES.md. Earlier foundation tests do not establish complete product acceptance.
+See [native engine qualification](docs/server-runtime.md), [acceptance results](docs/acceptance.md) and the [capability ledger](docs/capabilities.md). Each result applies to its recorded revision, environment and tests.
 
 ## Product Principles
 

@@ -1,7 +1,6 @@
 import {AppError} from './security'
 
-// Semantics adapted from Databasement's MIT ApplyRetentionPoliciesAction;
-// see THIRD-PARTY-NOTICES.md. Locked/reserved snapshots never fill keep slots.
+// Locked or reserved snapshots never fill keep slots. See THIRD-PARTY-NOTICES.md.
 export type RetentionPolicy={mode:'keep_all'}|{mode:'days';days:number}|{mode:'gfs';keepDaily:number;keepWeekly:number;keepMonthly:number}
 export type RetentionProtection='locked'|'restore_review'|'restore_active'|'restore_uncertain'|'deletion_reserved'
 export type RetentionRow={id:string;created_at:Date;size:string;retention_locked:boolean;deletion_state:string;pin:RetentionProtection|null}

@@ -1,6 +1,6 @@
-# Databasement visual checkpoint · 31 October 2026
+# Steelkeep interface validation · 31 October 2026
 
-The dashboard now follows the inspected MIT reference's summary strip, compact activity plot, latest-job rows, status grid and storage-distribution hierarchy. Steelkeep retains the owner's original PNG mark/lockups, Inter and Milk/Graphite/Blue Violet branding. Shared application surfaces carry the same hierarchy into Connections, Plans, Snapshots, Jobs and Configuration. This checkpoint does not declare every reference feature implemented.
+This checkpoint covers the dashboard summary, compact activity chart, recent jobs, status grid and storage distribution. Connections, Plans, Snapshots, Jobs and Configuration share the same typography and controls. Steelkeep uses its original PNG artwork, Inter and Milk/Graphite/Blue Violet branding.
 
 One Sun/Moon icon switches appearance; the explicit light/dark choice is shared by authentication and workspace screens and survives reload. At mobile widths the visible control lives in the top bar, including when navigation is open. Authentication uses a compact centered form; the original artwork and wordmark stay on one line. All 18 captured authentication combinations fit their viewport without unwanted vertical scroll.
 
@@ -17,7 +17,7 @@ Selected PNGs and provenance are under `output/playwright/server-design-20261031
 
 ## Remaining operational screens
 
-The next source slice adds what/where/when plan summaries, Configuration section tabs that preserve drafts, shared recent/full-history snapshot and operation tables, native scoped Download links and a log-first job inspection view with metadata disclosure. The reference file additions are attributed in THIRD-PARTY-NOTICES.md.
+The next source revision adds plan summaries for source, destination and schedule. It also adds Configuration tabs that preserve drafts, shared history tables, scoped download links and job details with logs above secondary metadata.
 
 Snapshot `2690d89ca7f91d82b5fe900c9d203a9c985aa2301e37b675405df85f49c7d0a1` passed 44 targeted cases: 16 desktop/mobile base captures in both themes plus tab keyboard/draft preservation, history dates/advanced filters/cursor recovery, job states/validation/long logs and Download capability/scope/state gates. All 55 frontend source files match backend-corrected snapshot `e9bda888…`. A two-CSS-file mobile correction, snapshot `a38d5f3929a5545a7fd37fb36cdebed4be7c685a3f7645755e074c66840066e4`, passed two affected captures with populated agent/audit and profile-job rows: all tables fit their 362px containers.
 

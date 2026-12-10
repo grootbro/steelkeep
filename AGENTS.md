@@ -2,7 +2,7 @@
 
 Self-hosted backup and reviewed recovery in TypeScript, TanStack Start and Elysia.
 Start with README.md, docs/architecture.md and GOAL.md. Current engine qualification
-is in docs/server-runtime.md; track remaining parity in docs/databasement-parity.md.
+is in docs/server-runtime.md. Implementation and roadmap are in docs/capabilities.md.
 
 ## Current workspace execution constraint
 
@@ -35,11 +35,10 @@ This restriction applies to this workspace, not to contributors' own CI runners.
 
 ## Interface and licenses
 
-Follow Databasement's actual operational composition, particularly its dashboard,
-while retaining Steelkeep's original PNG mark/wordmark and Inter/Milk/Graphite/Violet
-design. Use one light/dark icon button. Read DESIGN.md and reference source before
-changing composition; generic dashboard styling does not establish visual parity.
+Follow DESIGN.md for Steelkeep's dashboard, operational tables and recovery flows.
+Use the original PNG branding, Inter and the Milk/Graphite/Violet palette. Use one
+button to switch between light and dark.
 
-Databasement adaptations retain MIT attribution in THIRD-PARTY-NOTICES.md. Salt.md
-is an interaction reference only; do not copy its AGPL code/assets into this MIT
-project without resolving licensing. Optional Microsoft tooling keeps its own terms.
+Preserve required attribution and license text in THIRD-PARTY-NOTICES.md. Verify
+license compatibility before incorporating third-party code or assets. Optional
+Microsoft tooling keeps its own terms.

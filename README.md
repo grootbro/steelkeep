@@ -1,34 +1,12 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="public/brandassets/lockup-dark.png">
-  <img src="public/brandassets/lockup-light.png" alt="steelkeep" width="420">
-</picture>
+<a href="docs/assets/dashboard-dark.png"><img src="docs/assets/readme-poster.png" alt="Steelkeep. Backups you can restore."></a>
 
-### Database backups. A clear path to recovery.
+<p>Self-hosted backups for eight database engines and Google Drive folders.</p>
 
-Self-hosted backups for eight database engines and Google Drive folders.<br>
-Schedule backups, follow jobs, and verify restores into a separate destination.
-
-<p>
-  <a href="#project-status"><img src="https://img.shields.io/badge/status-alpha-F59E0B?style=flat-square&amp;labelColor=0F172A" alt="Status: alpha"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6366F1?style=flat-square&amp;labelColor=0F172A" alt="License: MIT"></a>
-  <a href="#database-profiles"><img src="https://img.shields.io/badge/database_engines-8-3B82F6?style=flat-square&amp;labelColor=0F172A" alt="Eight database engine profiles"></a>
-  <a href="#api-and-ai-agents"><img src="https://img.shields.io/badge/MCP-native-8B5CF6?style=flat-square&amp;labelColor=0F172A" alt="Native MCP server"></a>
-</p>
-
-**[Self-host](#self-host)** · **[Database profiles](#database-profiles)** · **[Google Drive](#google-drive)** · **[MCP and API](#api-and-ai-agents)**
+<strong><a href="#self-host">Self-host</a> · <a href="#database-profiles">Database profiles</a> · <a href="#google-drive">Google Drive</a> · <a href="#api-and-ai-agents">MCP and API</a></strong>
 
 </div>
-
-<br>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dashboard-dark.png">
-  <img src="docs/assets/dashboard-light.png" alt="Steelkeep dashboard with snapshot totals, job activity by status, recent operations and storage by volume" width="1440" height="1323">
-</picture>
-
-<p align="center"><sub>Steelkeep running with synthetic demo data · <a href="docs/assets/dashboard-light.png">Light</a> · <a href="docs/assets/dashboard-dark.png">Dark</a> · <a href="docs/assets/README.md">Capture details</a></sub></p>
 
 ## What you can do
 
@@ -212,7 +190,7 @@ Snapshot availability HEAD checks inspect object metadata, not downloaded bytes.
 | [Sign-in and AI agents](docs/authentication.md) | [Recovery acceptance evidence](docs/acceptance.md) |
 | [Google Drive and portable recovery](docs/google-drive.md) | [Drive setup and limitations](docs/google-drive.md#initial-file-profile-and-limits) |
 | [Retention policies](docs/retention.md) | [Runtime qualification](docs/server-runtime.md) |
-| [Snapshot downloads](docs/snapshot-downloads.md) | [Feature parity and remaining work](docs/databasement-parity.md) |
+| [Snapshot downloads](docs/snapshot-downloads.md) | [Capabilities](docs/capabilities.md) |
 | [Reviewed deletion](docs/snapshot-deletion.md) | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
 | [Server file recovery pilot](docs/server-file-recovery.md) | [Worker health and recovery](docs/architecture.md) |
 
@@ -244,8 +222,8 @@ and fixture identities. They are operator-specific tools, not a portable test su
 don't remove their guards just to run them elsewhere. Native acceptance requires
 independent archive-byte and restored-data checks. Historical proofs don't automatically
 qualify newer source, packages or images. See the [acceptance ledger](docs/acceptance.md),
-[native tooling](docs/native-tooling.md) and [parity tracker](docs/databasement-parity.md).
+[native tooling](docs/native-tooling.md) and [capabilities](docs/capabilities.md).
 
 ## Contributing and license
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Steelkeep source is [MIT licensed](LICENSE). Adapted Databasement interface material, fonts and optional Microsoft tooling retain their respective [notices and terms](THIRD-PARTY-NOTICES.md). Salt.md was an interaction reference; its AGPL source/assets were not copied.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Steelkeep source is [MIT licensed](LICENSE).
