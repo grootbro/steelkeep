@@ -1,5 +1,24 @@
 # Databasement parity ledger
 
+## December React and worker checkpoint
+
+The current Databasement source has a React/Inertia interface. The December
+comparison pins [5037c63d](https://github.com/David-Crty/databasement/tree/5037c63dbde6e539b01dc0a142af7a2eb753b80d).
+Its dashboard patterns inform the 14-day status stacks, the split between a
+connection link and job-log action, and the recent status grid. Steelkeep adds
+per-source recovery evidence. The job inspector groups current status and actions
+in one header, and the restore dialog displays its reviewed route before confirmation.
+Connections, plans and operations use the reference's filter and pagination
+hierarchy, adapted to Steelkeep's cursor-based history and scoped actions.
+
+The local worker now reports health and reconciles terminal and uncertain queue
+outcomes. [Connectivity notes](databasement-connectivity-parity.md) cover this
+implementation and remaining SSH and outbound execution work. The December
+checkpoint is source evidence. Existing screenshots and runtime proofs cover the
+commits recorded with those artifacts.
+
+## Earlier source comparison
+
 Source inspected: local Databasement checkout at commit `e7535032de8570f97b982c857b809caa7f1f4a24`, particularly `routes/web.php`, `resources/views/livewire/{database-server,volume,snapshot,restore,scheduled-restore,configuration,settings}` and their owning Livewire components. The reference is MIT; the existing `THIRD-PARTY-NOTICES.md` retains its license. This ledger is based on actual source, not screenshot resemblance.
 
 Steelkeep keeps its approved Elysia/TypeScript stack, original owner-provided PNG branding, violet/graphite palette and stricter recovery protections. These differences do not remove the reference's operational feature requirements. The table separates shipped behaviors from missing work; it does not declare full parity complete.

@@ -24,6 +24,18 @@ are adapted from its retention action, rewritten in TypeScript. Source commit:
 - resources/views/partials/job-logs-modal.blade.php (operation detail hierarchy)
 - app/Actions/Snapshot/ApplyRetentionPoliciesAction.php (latest-N/GFS selection semantics)
 
+The React/Inertia source at `5037c63dbde6e539b01dc0a142af7a2eb753b80d` informed the
+December operational UI pass. The job summary and log rows follow
+`resources/js/components/job-logs/job-logs-header.tsx` and
+`resources/js/components/job-logs/log-row.tsx`. The route summary in the restore
+dialog follows `resources/js/components/restore/restore-summary.tsx`.
+The dashboard uses the chart, linked latest-job rows and status-grid patterns in
+`resources/js/components/dashboard/charts.tsx`, `resources/js/components/latest-jobs.tsx`
+and `resources/js/components/dashboard/job-status-grid.tsx`. The local worker's
+periodic reconciliation was informed by `app/Console/Commands/RecoverStuckJobsCommand.php`.
+The filters and paging follow `resources/js/components/filtered-index-header.tsx`
+and `resources/js/components/ui/pagination.tsx`.
+
 Upstream: https://github.com/David-Crty/databasement
 
 MIT License

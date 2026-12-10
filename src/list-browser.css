@@ -1,0 +1,28 @@
+.list-search-field{position:relative;display:block;min-width:0}
+.list-search-field>svg{position:absolute;inset-inline-start:11px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.app .list-search-field>input{width:100%;padding-inline-start:33px}
+.list-filter-controls{display:flex;align-items:flex-start;justify-content:space-between;gap:8px 12px;margin-top:12px;flex-wrap:wrap}
+.list-filter-controls>details{min-width:0}
+.list-filter-controls>details[open]{flex-basis:100%}
+.list-filter-controls>.list-filter-actions{margin-inline-start:auto}
+.list-filter-controls summary{list-style:none;display:flex;align-items:center;gap:7px;cursor:pointer;min-height:38px;width:fit-content;padding:0 8px;border-radius:6px;color:var(--muted);font-size:12px}
+.list-filter-controls summary::-webkit-details-marker{display:none}
+.list-filter-controls summary:is(:hover,:focus-visible),.list-filter-controls details[open]>summary{background:var(--raised);color:var(--ink)}
+.list-filter-chevron{color:var(--muted);margin-inline-start:2px}
+.list-filter-controls details[open] .list-filter-chevron{transform:rotate(180deg)}
+.list-filter-count{color:var(--accent);font-size:11px;font-variant-numeric:tabular-nums}
+.list-filter-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.list-filter-actions>button{min-height:38px;white-space:nowrap}
+.list-filter-actions>.text-button{border:0;background:transparent;border-radius:6px;padding:0 8px;color:var(--muted);font-size:12px}
+.list-filter-actions>.text-button:hover{color:var(--ink);background:var(--raised)}
+.list-filter-draft{color:var(--muted);font-size:11px;line-height:1.55}
+.list-pagination{display:flex;justify-content:space-between;align-items:center;gap:8px 14px;flex-wrap:wrap;padding:12px 22px;border-top:1px solid var(--line)}
+.list-pagination-status{color:var(--muted);font-size:11px;line-height:1.55;font-variant-numeric:tabular-nums}
+.list-pagination-buttons{display:flex;gap:6px;margin-inline-start:auto}
+.list-pagination-buttons>button{min-height:34px;white-space:nowrap}
+@media(max-width:680px){
+  .list-pagination{padding-inline:16px}
+  .list-pagination-buttons>button{min-height:38px}
+  .list-filter-controls>.list-filter-actions{margin-inline-start:0}
+  .list-filter-draft{flex-basis:100%}
+}

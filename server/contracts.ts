@@ -3,8 +3,8 @@ import { t } from 'elysia'
 const connectionName={name:t.String({minLength:1,maxLength:80}),restoreTarget:t.Optional(t.Boolean())}
 const networkFields={...connectionName,host:t.String({minLength:1,maxLength:253}),port:t.Optional(t.Integer({minimum:1,maximum:65535})),database:t.String({minLength:1,maxLength:63}),user:t.String({minLength:1,maxLength:80}),password:t.String({minLength:1,maxLength:1024}),tls:t.Optional(t.Boolean())}
 export const connectionInput=t.Union([
- t.Object({name:connectionName.name,kind:t.Literal('google_drive'),grantId:t.String({format:'uuid'}),folderId:t.String({minLength:1,maxLength:200}),restoreTarget:t.Optional(t.Boolean())}),
- t.Object({name:connectionName.name,kind:t.Literal('google_drive_storage'),grantId:t.String({format:'uuid'}),folderId:t.String({minLength:1,maxLength:200}),readOnlyRecovery:t.Optional(t.Boolean())}),
+ t.Object({name:connectionName.name,kind:t.Literal('google_drive'),grantId:t.String({format:'uuid'}),folderId:t.String({minLength:1,maxLength:200}),restoreTarget:t.Optional(t.Boolean()),idempotencyKey:t.Optional(t.String({minLength:16,maxLength:160}))}),
+ t.Object({name:connectionName.name,kind:t.Literal('google_drive_storage'),grantId:t.String({format:'uuid'}),folderId:t.String({minLength:1,maxLength:200}),readOnlyRecovery:t.Optional(t.Boolean()),idempotencyKey:t.Optional(t.String({minLength:16,maxLength:160}))}),
  t.Object({...networkFields,kind:t.Literal('postgres')}),
  t.Object({...networkFields,kind:t.Literal('mysql'),allowGlobalReadLock:t.Optional(t.Boolean())}),
  t.Object({...networkFields,kind:t.Literal('mariadb'),allowGlobalReadLock:t.Optional(t.Boolean())}),

@@ -26,9 +26,10 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
  let guarded=false
  try{
   expect((await sql<{database:string;actor:string}>`SELECT current_database() AS database,current_user AS actor`.execute(db)).rows[0]).toEqual({database:'steelkeep_drive_ci',actor:'steelkeep_drive_ci'})
-  expect((await sql<{version:number}>`SELECT max(version)::integer AS version FROM steelkeep_migrations`.execute(db)).rows[0].version).toBe(13)
+  expect((await sql<{version:number}>`SELECT max(version)::integer AS version FROM steelkeep_migrations`.execute(db)).rows[0].version).toBe(15)
   const fresh=(await sql<{connections:number;runs:number;artifacts:number;owners:number;outbox:number;states:number;grants:number}>`SELECT (SELECT count(*)::integer FROM connections) AS connections,(SELECT count(*)::integer FROM runs) AS runs,(SELECT count(*)::integer FROM artifacts) AS artifacts,(SELECT count(*)::integer FROM owner_account) AS owners,(SELECT count(*)::integer FROM outbox) AS outbox,(SELECT count(*)::integer FROM google_drive_oauth_states) AS states,(SELECT count(*)::integer FROM google_drive_grants) AS grants`.execute(db)).rows[0]
-  expect(fresh).toEqual({connections:0,runs:0,artifacts:0,owners:0,outbox:0,states:0,grants:0});guarded=true
+  expect(fresh).toEqual({connections:0,runs:0,artifacts:0,owners:0,outbox:0,states:0,grants:0})
+  expect(await db.selectFrom('google_drive_folder_requests').select('connection_id').limit(1).execute()).toEqual([]);guarded=true
 
   let codeRequests=0,refreshRequests=0,revokeRequests=0,mode:'rotate'|'preserve'|'invalid'='rotate'
   const codes=new Map<string,{purpose:GoogleDrivePurpose;challenge:string;wrongScope?:boolean}>(),firstRefresh='synthetic-refresh-'+nonce,rotatedRefresh='synthetic-rotated-'+nonce
@@ -67,9 +68,12 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
   const callback=await oauth.completeCallback(initial)
   await expect(oauth.completeCallback(initial)).rejects.toMatchObject({code:'GOOGLE_OAUTH_STATE'});expect(codeRequests).toBe(1)
   await expect(oauth.claim(other,callback.claimTicket)).rejects.toMatchObject({code:'GOOGLE_OAUTH_STATE'})
-  const grant=await oauth.claim(owner,callback.claimTicket)
+  const [grant,concurrentClaim]=await Promise.all([oauth.claim(owner,callback.claimTicket),oauth.claim(owner,callback.claimTicket)])
   expect(grant).toMatchObject({purpose:'source',status:'active',revision:1,scopes:[googleDriveScopes.source]});expect(grant).not.toHaveProperty('secret')
-  await expect(oauth.claim(owner,callback.claimTicket)).rejects.toMatchObject({code:'GOOGLE_OAUTH_STATE'})
+  expect(concurrentClaim).toEqual(grant)
+  expect(await oauth.claim(owner,callback.claimTicket)).toEqual(grant)
+  await expect(oauth.claim(other,callback.claimTicket)).rejects.toMatchObject({code:'GOOGLE_OAUTH_STATE'})
+  expect(await db.selectFrom('audit_events').select('id').where('subject_id','=',grant.id).where('action','=','google.authorization.connected').execute()).toHaveLength(1)
   expect(await oauth.listGrants(other)).toEqual([])
   expect((await oauth.listGrants(owner)).map(item=>item.id)).toContain(grant.id)
   const saved=(await sql<{secret:string;revision:number}>`SELECT secret,revision FROM google_drive_grants WHERE id=${grant.id}`.execute(db)).rows[0]
@@ -102,6 +106,8 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
   expect(invalidGrant.status).toBe('reconnect_required');expect(invalidGrant.revision).toBe(2);expect(unseal(invalidGrant.secret,key)).toEqual({})
   const requestsBeforeRevokedRead=refreshRequests
   await expect(oauth.accessToken(grant.id,'source')).rejects.toMatchObject({code:'GOOGLE_RECONNECT_REQUIRED'});expect(refreshRequests).toBe(requestsBeforeRevokedRead)
+  const replacement=await connected('source');expect(replacement.id).not.toBe(grant.id)
+  await expect(oauth.claim(owner,callback.claimTicket)).rejects.toMatchObject({code:'GOOGLE_OAUTH_STATE'})
   const writable=await connected('storage')
   await expect(oauth.revoke(other,writable.id)).rejects.toMatchObject({code:'GOOGLE_GRANT_NOT_FOUND'});expect(revokeRequests).toBe(0)
   expect(await oauth.revoke(owner,writable.id)).toEqual({revoked:true,providerRevoked:true});expect(revokeRequests).toBe(1)
@@ -125,13 +131,24 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
   expect((await httpRequest('/api/v1/google-drive/accounts',reader.token)).status).toBe(403)
   expect((await httpRequest('/api/v1/google-drive/oauth/start',configurator.token,{purpose:'account'})).status).toBe(403)
   expect((await httpRequest('/api/v1/google-drive/recovery-key',configurator.token)).status).toBe(403)
-  const actualAccessToken=GoogleDriveOAuth.prototype.accessToken,actualFetch=globalThis.fetch
+  const actualAccessToken=GoogleDriveOAuth.prototype.accessToken,actualFetch=globalThis.fetch,reservedFolderId='synthetic_reserved_folder_'+nonce
+  let newFolder:DriveFile|undefined,generatedFolderIds=0,folderWrites=0,hideNewFolder=true,omitFolderMarker=false
   const access=spyOn(GoogleDriveOAuth.prototype,'accessToken').mockImplementation((id,role,signal,force)=>actualAccessToken.call(oauth,id,role,signal,force))
   const provider=spyOn(globalThis,'fetch').mockImplementation(Object.assign(async(...[input,init]:Parameters<typeof globalThis.fetch>)=>{
-   const url=new URL(input instanceof Request?input.url:String(input));expect(url.origin).toBe('https://www.googleapis.com');expect(init?.method).toBe('GET')
+   const url=new URL(input instanceof Request?input.url:String(input));expect(url.origin).toBe('https://www.googleapis.com')
    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-first-access-'+nonce)
+   if(url.pathname==='/drive/v3/files'&&init?.method==='POST'){
+    folderWrites++
+    const body=JSON.parse(String(init.body)) as Pick<DriveFile,'id'|'name'|'mimeType'|'appProperties'>
+    expect(body.id).toBe(reservedFolderId);expect(body.appProperties?.steelkeepRole).toBe('storage');expect(body.appProperties?.steelkeepConnectionId).toBeDefined()
+    newFolder={...body,parents:['synthetic_parent_'+nonce],version:'1',trashed:false,capabilities:{canAddChildren:true}}
+    return Response.json({error:'provider wrote the folder but did not confirm'}, {status:503})
+   }
+   expect(init?.method).toBe('GET')
    if(url.pathname==='/drive/v3/about')return Response.json({user:{permissionId:'synthetic-account-'+nonce}})
+   if(url.pathname==='/drive/v3/files/generateIds'){generatedFolderIds++;return Response.json({ids:[reservedFolderId]})}
    const id=url.pathname.split('/').at(-1)!
+   if(id===reservedFolderId)return !newFolder?Response.json({}, {status:404}):hideNewFolder?Response.json({}, {status:503}):Response.json(omitFolderMarker?{...newFolder,appProperties:{}}:newFolder)
    if(!['synthetic_source_'+nonce,'synthetic_storage_'+nonce].includes(id))throw new Error('Unexpected synthetic provider path.')
    return Response.json({id,name:'Synthetic configured folder',mimeType:'application/vnd.google-apps.folder',parents:['synthetic_parent_'+nonce],version:'1',trashed:false,capabilities:{canDownload:true,canAddChildren:true}})
   },{preconnect:actualFetch.preconnect}))
@@ -148,6 +165,24 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
     expect(result.isError).not.toBe(true);const id=(result.structuredContent as {data:{id:string}}).data.id;ownedConfiguredIds.add(id)
     const connection=await db.selectFrom('connections').selectAll().where('id','=',id).executeTakeFirstOrThrow();expect(connection.config.grantId).toBe(combined.id);expect(connection.kind).toBe(kind)
    }
+   const request={name:'Synthetic recoverable folder '+nonce,kind:'google_drive_storage',grantId:combined.id,folderId:'new',idempotencyKey:randomUUID()}
+   expect((await httpRequest('/api/v1/connections',configurator.token,request)).status).toBe(503)
+   const reservation=await db.selectFrom('google_drive_folder_requests').selectAll().where('actor','=','agent:'+agent.id).where('idempotency_key','=',request.idempotencyKey).executeTakeFirstOrThrow()
+   expect(reservation).toMatchObject({folder_id:reservedFolderId,completed_at:null})
+   expect(await db.selectFrom('connections').select('id').where('id','=',reservation.connection_id).executeTakeFirst()).toBeUndefined()
+   hideNewFolder=false
+   omitFolderMarker=true
+   expect((await httpRequest('/api/v1/connections',configurator.token,request)).status).toBe(409)
+   expect(await db.selectFrom('connections').select('id').where('id','=',reservation.connection_id).executeTakeFirst()).toBeUndefined()
+   omitFolderMarker=false
+   const recovered=await mcp.callTool({name:'create_connection',arguments:{connection:request}})
+   expect(recovered.isError).not.toBe(true);expect(recovered.structuredContent).toEqual({data:{id:reservation.connection_id}})
+   expect(await db.selectFrom('connections').select('config').where('id','=',reservation.connection_id).executeTakeFirstOrThrow()).toMatchObject({config:{folderId:reservedFolderId}})
+   expect((await httpRequest('/api/v1/connections',configurator.token,{...request,name:'Synthetic conflicting name'})).status).toBe(409)
+   await services.deleteUnusedConnection(reservation.connection_id,'agent:'+agent.id)
+   expect(await (await httpRequest('/api/v1/connections',configurator.token,request)).json()).toEqual({id:reservation.connection_id})
+   expect(await db.selectFrom('connections').select('id').where('id','=',reservation.connection_id).executeTakeFirst()).toBeUndefined()
+   expect(generatedFolderIds).toBe(1);expect(folderWrites).toBe(1)
   }finally{await mcp.close();provider.mockRestore();access.mockRestore()}
   expect(JSON.stringify((await db.selectFrom('audit_events').selectAll().where('actor','in',actors).execute()))).not.toContain(firstRefresh)
 
@@ -253,7 +288,8 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
    if(runIds.length)await db.deleteFrom('events').where('run_id','in',runIds).execute()
    if(artifactIds.length)await db.deleteFrom('artifacts').where('id','in',artifactIds).execute()
    if(runIds.length)await db.deleteFrom('runs').where('id','in',runIds).execute()
-   const connections=[...sourceIds,...ownedStorageIds,...ownedTargetIds,...ownedConfiguredIds];if(connections.length)await db.deleteFrom('connections').where('id','in',connections).execute()
+   const folderRequests=await db.deleteFrom('google_drive_folder_requests').where('actor','in',actors).returning('connection_id').execute()
+   const connections=[...sourceIds,...ownedStorageIds,...ownedTargetIds,...ownedConfiguredIds,...folderRequests.map(request=>request.connection_id)];if(connections.length)await db.deleteFrom('connections').where('id','in',connections).execute()
    if(ownedAgentTokenIds.size)await db.deleteFrom('agent_tokens').where('id','in',[...ownedAgentTokenIds]).execute()
    if(ownedAgentIds.size)await db.deleteFrom('agents').where('id','in',[...ownedAgentIds]).execute()
    await sql`DELETE FROM google_drive_oauth_states WHERE actor IN (${sql.join(actors)})`.execute(db)

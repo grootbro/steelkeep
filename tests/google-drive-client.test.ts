@@ -150,3 +150,27 @@ test('same-ID reconciliation requires actual content digest, parent and ownershi
  await expect(client(async()=>json(fixture({sha256Checksum:'c'.repeat(64),md5Checksum:'b'.repeat(32),properties:publicProperties}))).resolveFile({id,parentId,size:3,sha256,md5:'b'.repeat(32),properties:publicProperties})).rejects.toMatchObject({code:'GOOGLE_DRIVE_ID_CONFLICT'})
  expect(await client(async()=>json({error:{}},404)).resolveFile(input)).toBeUndefined()
 })
+
+test('archive publication reconciles a lost upload response without starting another write',async()=>{
+ const input={id,parentId,name:'sample.txt',mimeType:'text/plain',body:new Blob(['abc']),properties:{artifactId:'synthetic-artifact'}}
+ const calls:Array<[string,string]>=[]
+ let record=fixture({properties:input.properties})
+ let loseBody=false
+ const drive=client(async(url,init)=>{
+  const method=init?.method??'GET'
+  calls.push([method,new URL(String(url)).pathname])
+  if(method==='POST')return new Response(null,{headers:{location:'https://www.googleapis.com/upload/drive/v3/files?upload_id=synthetic'}})
+  if(method==='PUT'){
+   if(!loseBody)throw new Error('final response was lost')
+   return new Response(new ReadableStream({start(controller){controller.error(new Error('final response was truncated'))}}))
+  }
+  return json(record)
+ })
+ expect(await drive.uploadOrReconcileFile(input)).toEqual(record)
+ expect(calls).toEqual([['POST','/upload/drive/v3/files'],['PUT','/upload/drive/v3/files'],['GET','/drive/v3/files/'+id]])
+ loseBody=true
+ expect(await drive.uploadOrReconcileFile(input)).toEqual(record)
+ expect(calls.slice(3)).toEqual(calls.slice(0,3))
+ record=fixture({properties:{artifactId:'other-artifact'}})
+ await expect(drive.uploadOrReconcileFile(input)).rejects.toMatchObject({code:'GOOGLE_DRIVE_WRITE_UNCERTAIN'})
+})

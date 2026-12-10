@@ -328,8 +328,8 @@ for(const engine of (firstBackup?['postgres']:['postgres','mariadb']) as Engine[
     await restoreDialog.getByRole('combobox',{name:'Restore destination',exact:true}).selectOption(targetId)
     await response(page,'/api/v1/restores/prepare',()=>restoreDialog.getByRole('button',{name:'Check destination',exact:true}).click())
     await expect(restoreDialog.getByRole('heading',{name:'Review restore',exact:true})).toBeVisible()
-    await expect(restoreDialog.locator('dt').filter({hasText:/^Source database$/}).locator('xpath=following-sibling::dd[1]')).toHaveText(f.sourceDatabase)
-    await expect(restoreDialog.locator('dt').filter({hasText:/^Target database$/}).locator('xpath=following-sibling::dd[1]')).toHaveText(f.targetDatabase)
+    await expect(restoreDialog.getByRole('group',{name:'Source snapshot'}).locator('strong')).toHaveText(f.sourceDatabase)
+    await expect(restoreDialog.getByRole('group',{name:'Restore destination summary'}).locator('strong')).toHaveText(f.targetDatabase)
     await expect(restoreDialog.getByRole('button',{name:'Start restore',exact:true})).toBeDisabled()
     await restoreDialog.getByRole('checkbox',{name:'Restore this backup into the target database shown above.',exact:true}).check()
     const restoreStarted=await response(page,'/api/v1/restores/start',()=>restoreDialog.getByRole('button',{name:'Start restore',exact:true}).click()),restore=await restoreStarted.json() as {id:string}

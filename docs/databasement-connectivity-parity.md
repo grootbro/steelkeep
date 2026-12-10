@@ -1,7 +1,7 @@
 # Databasement connectivity and execution parity
 
-Source review: 23 November 2026. This is an implementation proposal, not a claim
-that SSH transport or remote execution workers are implemented or deployed.
+Initial source review: 23 November 2026. The December checkpoint adds local worker
+health and queue reconciliation. SSH transport and remote execution remain proposed.
 
 The earlier local reference checkout is no longer present. The source below was
 read directly through GitHub at upstream commit
@@ -40,41 +40,38 @@ policy rather than transplanting that behavior.
 | Database connectivity | [Connection contracts](../server/contracts.ts), [services](../server/services.ts), [engine adapters](../server/engines/index.ts) accept exact allowlisted remote hosts and engine-specific credentials/TLS. | Reachable remote databases already work through direct network connections. No saved SSH host, tunnel or execution placement exists. |
 | Connection probe | `Services.probeConnection()` runs an adapter connection from the API process; `testConnection()` records availability only if the connection revision is still current. | It does not establish worker liveness, worker network access or every native backup privilege. Keep those observations distinct. |
 | Worker ownership | [Worker](../server/worker.ts) uses one installation-wide PostgreSQL advisory lock, worker epoch and per-run execution tokens. Loss of its ownership connection aborts native work. | There is one local execution owner, not a fleet. Adding a second process with the same metadata connection is deliberately refused. |
-| Liveness | Per-run `heartbeat_at` is updated while work executes. `worker_state` stores an epoch and start time. `/health` confirms the web process. | An idle worker has no periodic liveness observation, and public web health does not show whether queued operations can execute. |
+| Liveness | Per-run `heartbeat_at` is updated during execution. The local worker also records an epoch-fenced heartbeat and reports it through REST, MCP and Configuration. | Public liveness, metadata readiness and worker liveness answer different operational questions. Remote-worker health and placement remain separate work. |
 | Native execution | [Process runner](../server/process.ts) uses an explicit executable allowlist, argv, sanitized environment, private credential files, bounded output, resource limits and process-group termination. | No SSH supervisor exists. Do not add arbitrary remote commands or user-supplied executables to this mechanism. |
 | Recovery | [Restore](../server/restore.ts), [resources](../server/resources.ts), [source locks](../server/source-locks.ts) bind identity, permissions, source/target separation, checksum and durable reservations. | Transport and remote-worker changes must preserve the original resource identity and uncertain-outcome quarantine. |
 | AI access | [AI agents](../server/agents.ts), [authentication](../server/auth.ts), [MCP](../server/mcp.ts) provide scoped automation identities. | These agents call application commands. They do not execute native tools remotely or provide worker heartbeat/placement. |
 
-## Recommended sequence
+## December implementation checkpoint
 
-### P0: expose the actual local worker and truthful probe results
+The local worker now stores an epoch-fenced heartbeat and exposes it through REST,
+MCP and Configuration. The metadata readiness probe checks the required migration
+with a short deadline. A green web process can coexist with an unavailable worker.
 
-This is the next small complete slice after the current Drive deployment checkpoint.
-It does not change scheduling, operation ownership or engine behavior.
+The worker translates a definitive exhausted queue delivery to `failed`. If a
+dispatched operation is missing its delivery or its identity disagrees, the job
+becomes `interrupted`. After an unconfirmed terminal write, reconciliation waits
+for the local execution to exit and fences the update with its execution token.
+Sources and restore targets retain their reservations. A failed metadata lookup
+does not establish a terminal queue outcome.
 
-- Add a nullable worker heartbeat timestamp in a new metadata migration. Update it
-  periodically only while the worker retains its current epoch/ownership connection.
-  Keep existing interruption and process-abort behavior on lock loss.
-- Add an authenticated read-only worker-status service shared by REST and MCP.
-  Report server observation time, last heartbeat/start time and a bounded status
-  such as never/online/stale/unknown. An old row with no heartbeat is unknown, not
-  evidence of a healthy worker. Do not expose epoch or execution tokens.
-- Show worker status beside queued operations and in Configuration. A green web
-  health response must not imply a running executor.
-- Keep connection checks revision-safe. Identify their observation location as
-  the API/control plane; include a sanitized failure code where available. Do not
-  invent DNS/TLS/permission stage success from a generic driver error.
+The comparison uses the [upstream recovery command](https://github.com/David-Crty/databasement/blob/5037c63dbde6e539b01dc0a142af7a2eb753b80d/app/Console/Commands/RecoverStuckJobsCommand.php)
+and [one-attempt restore handling](https://github.com/David-Crty/databasement/blob/5037c63dbde6e539b01dc0a142af7a2eb753b80d/app/Services/Agent/Handlers/RestoreJobHandler.php)
+at `5037c63dbde6e539b01dc0a142af7a2eb753b80d`. Steelkeep has targeted synthetic
+regression cases for rollback, stale ownership, exhausted delivery and holds.
+Runtime qualification remains pending for this source checkpoint.
 
-Files to touch after authorization: `server/migrate.ts`, `server/db.ts`,
-`server/worker.ts`, a small worker-status service/contracts module,
-`server/app.ts`, `server/mcp.ts`, and one scoped UI component mounted from
-`src/workspace.tsx`/Configuration. Existing connection-test contracts and callers
-need updates only if the response receives new optional observation fields.
+## Remaining connectivity work
 
-Qualification: controlled heartbeat freshness/clock boundaries, absent/legacy rows,
-epoch-fenced updates and read-scope enforcement using disposable PostgreSQL;
-desktop/mobile status rendering; a worker stop/start proof on an isolated stand.
-No native database matrix needs repeating for this observation-only slice.
+### P0: show where a connection probe ran
+
+Keep connection checks revision-safe. Identify whether each probe ran in the web
+process or the executor. Keep verified stages and sanitized error codes distinct
+from a general driver refusal. This is a prerequisite for showing multiple
+executors on one connection profile.
 
 ### P1: one complete, narrowly qualified SSH profile
 

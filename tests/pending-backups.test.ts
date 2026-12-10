@@ -1,5 +1,15 @@
 import {test,expect} from 'bun:test'
-import {readPendingBackups,writePendingBackups} from '../src/pending-backups'
+import {definitiveBackupRefusal,readPendingBackups,writePendingBackups} from '../src/pending-backups'
+
+test('only a definitive plan refusal can discard the first backup request key',()=>{
+  expect(definitiveBackupRefusal(404,'NOT_FOUND')).toBe(true)
+  expect(definitiveBackupRefusal(409,'SOURCE_BUSY')).toBe(true)
+  expect(definitiveBackupRefusal(409,'SOURCE_BLOCKED')).toBe(true)
+  expect(definitiveBackupRefusal(404)).toBe(false)
+  expect(definitiveBackupRefusal(408)).toBe(false)
+  expect(definitiveBackupRefusal(401,'UNAUTHENTICATED')).toBe(false)
+  expect(definitiveBackupRefusal(502)).toBe(false)
+})
 
 function memoryStorage():Storage {
   const data=new Map<string,string>()

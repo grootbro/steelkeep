@@ -50,13 +50,19 @@ bounded additional Google metadata, and returns a safe redirect for failed flows
 Open **Connections → Add connection → Google Drive** as the owner and connect your
 Google account. One authorization requests `drive.readonly` for capture and recovery,
 plus `drive.file` for app-created backup and restore folders. The callback returns
-to the connection dialog and attaches the authorization once.
+to the connection dialog. If the result is unclear, use the dialog's refresh
+action while the authorization ticket is still valid.
 
 After connecting, select **Back up a folder**, **Store backups in Drive**, or both.
 Both creates two clearly named folder connections under the same Google account:
 an existing source folder and a separate new archive folder. Reuse the account when
 adding another connection without authorizing it again. Existing purpose-specific
 authorizations remain usable for their original purpose.
+
+If folder creation has an unconfirmed result, choose **Retry save** in
+the dialog. API and MCP clients can send `idempotencyKey` when creating a Drive
+connection and reuse the same key and fields on retry. Steelkeep checks the
+reserved Google file ID and its ownership marker before attaching the folder.
 
 The collapsed recovery options add an empty restore folder or attach an existing
 archive folder. **Connections → Drive recovery** opens the portable archive catalog

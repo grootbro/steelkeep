@@ -162,6 +162,14 @@ export class GoogleDriveClient{
   return file
  }
  async createFolder(input:NewFile){const metadata=this.newFile(input,folderMime,true);return this.created(driveFile(await json(await this.request(this.url('/files',{fields,supportsAllDrives:'true'}),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(metadata)}))),input,folderMime,undefined,true)}
+ async ensureFolder(input:NewFile){
+  const read=async()=>this.created(await this.metadata(input.id),input,folderMime,undefined,true)
+  try{return await read()}catch(error){if(!(error instanceof AppError&&error.code==='GOOGLE_DRIVE_NOT_FOUND'))throw error}
+  try{return await this.createFolder(input)}catch(error){
+   if(!(error instanceof AppError&&['GOOGLE_DRIVE_ID_CONFLICT','GOOGLE_DRIVE_WRITE_UNCERTAIN'].includes(error.code)))throw error
+   try{return await read()}catch(failure){if(failure instanceof AppError&&failure.code==='GOOGLE_DRIVE_NOT_FOUND')throw error;throw failure}
+  }
+ }
  async uploadFile(input:NewFile&{mimeType:string;body:Blob|Uint8Array;modifiedTime?:string}){
   if(input.mimeType.startsWith('application/vnd.google-apps.'))throw new AppError('GOOGLE_DRIVE_UNSUPPORTED_TYPE','Pre-generated identifiers cannot create or convert Google Workspace documents. Restore their exported file formats instead.',409)
   const metadata=this.newFile(input,input.mimeType),body=input.body instanceof Uint8Array?new Blob([new Uint8Array(input.body)]):input.body
@@ -174,12 +182,23 @@ export class GoogleDriveClient{
   do{
    this.options.signal.throwIfAborted();const end=Math.min(offset+chunkBytes,body.size),chunk=body.slice(offset,end),range=body.size?`bytes ${offset}-${end-1}/${body.size}`:'bytes */0'
    const response=await this.request(session,{method:'PUT',headers:{'content-type':input.mimeType,'content-length':String(chunk.size),'content-range':range},body:chunk},[308])
-   if(response.status!==308)return this.created(driveFile(await json(response)),input,input.mimeType,body.size)
+   if(response.status!==308){
+    const receipt=await json(response).catch(()=>{throw invalid()})
+    return this.created(driveFile(receipt),input,input.mimeType,body.size)
+   }
    const received=response.headers.get('range');await response.body?.cancel().catch(()=>{});const match=received?.match(/^bytes=0-(\d+)$/),next=match?Number(match[1])+1:0
    if(!Number.isSafeInteger(next)||next<=offset||next>end||next>=body.size)throw new AppError('GOOGLE_DRIVE_WRITE_UNCERTAIN','Google Drive did not confirm a safe upload offset. Reconcile the existing identifier before continuing.',409)
    offset=next
   }while(offset<body.size)
   throw invalid()
+ }
+ async uploadOrReconcileFile(input:Parameters<GoogleDriveClient['uploadFile']>[0]){
+  try{return await this.uploadFile(input)}catch(error){
+   if(!(error instanceof AppError)||!['GOOGLE_DRIVE_WRITE_UNCERTAIN','GOOGLE_DRIVE_ID_CONFLICT','GOOGLE_DRIVE_INVALID_RESPONSE','GOOGLE_DRIVE_CANCELLED'].includes(error.code)||this.options.signal.aborted)throw error
+   // One read of the original identifier; the caller must still verify the content checksum.
+   const file=await this.metadata(input.id).catch(()=>{throw error})
+   return this.created(file,input,input.mimeType,input.body instanceof Uint8Array?input.body.byteLength:input.body.size)
+  }
  }
  async resolveFile(input:{id:string;parentId:string;size:number;sha256:string;md5?:string;appProperties?:Record<string,string>;properties?:Record<string,string>;name?:string}){
   if(!Number.isSafeInteger(input.size)||input.size<0||input.size>this.limit||!/^[a-f0-9]{64}$/.test(input.sha256)||input.md5!==undefined&&!/^[a-f0-9]{32}$/.test(input.md5))throw new AppError('GOOGLE_DRIVE_INVALID_IDENTITY','Supply a bounded size and a verified content checksum.')

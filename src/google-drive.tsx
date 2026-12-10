@@ -13,7 +13,22 @@ type PortableArchive={fileId:string;name:string;size:string;sha256:string;engine
 type Catalog={items:PortableArchive[];nextPageToken?:string|null;notice?:string}
 type ImportRequest={storageId:string;fileId:string;idempotencyKey:string;confirmImport:true}
 const message=(error:unknown)=>error instanceof Error?error.message:'The server did not return a result.'
-const uncertain=(error:unknown)=>!(error instanceof ApiError)||error.status>=500||error.code?.includes('UNCERTAIN')===true
+const uncertain=(error:unknown)=>!(error instanceof ApiError)||error.status>=500||error.status===408||error.code==='GOOGLE_DRIVE_ID_CONFLICT'||error.code?.includes('UNCERTAIN')===true
+const draftSlot='steelkeep.drive-connection-draft',draftRoles:Purpose[]=['source','storage','restore','recovery']
+function clearSavedDraft(){try{sessionStorage.removeItem(draftSlot);for(const role of draftRoles)sessionStorage.removeItem(draftSlot+'.'+role)}catch{/* In-memory retry remains available when storage is blocked. */}}
+async function saveDraftFingerprint(identity:unknown){
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(identity)))
+ return [...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('')
+}
+function savedRequestKey(draft:string,role:Purpose,fallback:string){
+ try{
+  if(sessionStorage.getItem(draftSlot)!==draft){clearSavedDraft();sessionStorage.setItem(draftSlot,draft)}
+  const slot=draftSlot+'.'+role,saved=sessionStorage.getItem(slot)
+  if(saved&&/^[a-f0-9-]{36}$/.test(saved))return saved
+  sessionStorage.setItem(slot,fallback)
+ }catch{/* In-memory retry remains available when storage is blocked. */}
+ return fallback
+}
 function folderId(value:string){
  const candidate=value.trim();if(/^[A-Za-z0-9_-]{10,200}$/.test(candidate))return candidate
  try{const url=new URL(candidate),match=url.pathname.match(/^\/drive\/(?:u\/\d+\/)?folders\/([A-Za-z0-9_-]{10,200})\/?$/);if(url.origin==='https://drive.google.com'&&!url.username&&!url.password&&match)return match[1]}catch{/* An ID or the standard folder URL is required. */}
@@ -34,9 +49,9 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
  const canRead=scopes.includes('read'),canConfigure=scopes.includes('configure'),scopeKey=scopes.join(',')
  const [status,setStatus]=useState<DriveStatus|null>(null),[grants,setGrants]=useState<Grant[]>([]),[loading,setLoading]=useState(true),[busy,setBusy]=useState<string|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('')
  const [source,setSource]=useState(true),[storage,setStorage]=useState(false),[advanced,setAdvanced]=useState<''|'restore'|'recovery'>(''),[grantId,setGrantId]=useState(''),[name,setName]=useState(''),[folder,setFolder]=useState('')
- const [completed,setCompleted]=useState<Partial<Record<Purpose,string>>>({}),[saveUnknown,setSaveUnknown]=useState<{purpose:Purpose;body:Record<string,unknown>;priorIds:string[]}|null>(null)
+ const [completed,setCompleted]=useState<Partial<Record<Purpose,string>>>({}),[saveUnknown,setSaveUnknown]=useState<{purpose:Purpose;body:Record<string,unknown>}|null>(null)
  const [storageId,setStorageId]=useState(''),[catalog,setCatalog]=useState<Catalog|null>(null),[catalogBusy,setCatalogBusy]=useState(false),[catalogError,setCatalogError]=useState(''),[trusted,setTrusted]=useState(false),[pageTokens,setPageTokens]=useState<Array<string|undefined>>([undefined]),[pendingImport,setPendingImport]=useState<ImportRequest|null>(null)
- const sequence=useRef(0),catalogSequence=useRef(0),writeLock=useRef(false),claim=useRef<{ticket:string;task:Promise<Grant>|null}|null>(null),onChangedRef=useRef(onChanged)
+ const sequence=useRef(0),catalogSequence=useRef(0),writeLock=useRef(false),claim=useRef<{ticket:string;task:Promise<Grant>|null}|null>(null),saveKeys=useRef(new Map<string,string>()),onChangedRef=useRef(onChanged)
  onChangedRef.current=onChanged
  const changed=()=>{void Promise.resolve().then(()=>onChangedRef.current()).catch(()=>{})}
  const load=useCallback(async()=>{
@@ -45,11 +60,19 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
    if(!canRead){setStatus(null);setGrants([]);return}
    const next=await api<DriveStatus>('/google-drive/status');if(current!==sequence.current)return;setStatus(next)
    if(!next.ownerAccess||!canConfigure){setGrants([]);return}
-   if(claim.current){
+   const pendingClaim=claim.current
+   if(pendingClaim){
     setBusy('claim')
-    if(!claim.current.task)claim.current.task=api<Grant>('/google-drive/oauth/claim',{ticket:claim.current.ticket}).then(result=>{changed();return result})
-    const attached=await claim.current.task;if(current!==sequence.current)return
-    setGrantId(attached.id);setNotice('Google account connected. Choose the folders to use below.');claim.current=null
+    pendingClaim.task??=api<Grant>('/google-drive/oauth/claim',{ticket:pendingClaim.ticket})
+    try{
+     const attached=await pendingClaim.task;if(current!==sequence.current)return
+     claim.current=null;setGrantId(attached.id);setNotice('Google account connected. Choose the folders to use below.');changed()
+    }catch(failure){
+     if(current!==sequence.current)return
+     pendingClaim.task=null
+     if(failure instanceof ApiError&&failure.code==='GOOGLE_OAUTH_STATE'){claim.current=null;setError(message(failure))}
+     else setError('Google account connection could not be confirmed. Refresh Google Drive connections to try again.')
+    }
    }
    const active=await api<Grant[]>('/google-drive/grants');if(current===sequence.current)setGrants(active)
   }catch(failure){if(current===sequence.current)setError(message(failure))}
@@ -64,16 +87,21 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
  const roles:Purpose[]=advanced?[advanced]:[...(source?['source' as const]:[]),...(storage?['storage' as const]:[])]
  const owner=status?.ownerAccess===true&&canConfigure,available=grants.filter(grant=>grant.status==='active'&&roles.every(role=>supports(grant,role))).sort((a,b)=>Number(b.purpose==='account')-Number(a.purpose==='account')),selected=available.find(grant=>grant.id===grantId)??available[0]
  const driveStorage=connections.filter(connection=>connection.kind==='google_drive_storage'),selectedStorage=driveStorage.find(connection=>connection.id===storageId)
- const needsFolder=advanced==='recovery'||!advanced&&source,disabled=!owner||!!busy||loading||!!saveUnknown,locked=disabled||Object.keys(completed).length>0
+ const needsFolder=advanced==='recovery'||!advanced&&source,disabled=!owner||!!busy||loading||!!claim.current||!!saveUnknown,locked=disabled||Object.keys(completed).length>0
  async function connect(){
   if(disabled||writeLock.current)return;writeLock.current=true;setBusy('authorize');setError('');setNotice('')
   try{const result=await api<{authorizationUrl:string;expiresAt:string}>('/google-drive/oauth/start',{purpose:'account'});window.location.assign(authorizationUrl(result.authorizationUrl,status?.redirectUri??null))}
   catch(failure){setError(message(failure));setBusy(null)}finally{writeLock.current=false}
  }
- async function reconcile(){
+ async function retrySave(){
   if(!saveUnknown||writeLock.current)return;writeLock.current=true;setBusy('reconcile');setError('')
-  try{const list=await api<Connection[]>('/connections'),request=saveUnknown.body,found=list.filter(connection=>!saveUnknown.priorIds.includes(connection.id)&&connection.name===request.name&&connection.kind===request.kind&&connection.config.grantId===request.grantId&&!!connection.config.restoreTarget===(request.restoreTarget===true)&&!!connection.config.readOnly===(request.readOnlyRecovery===true)&&(request.folderId==='new'||connection.config.folderId===request.folderId));if(found.length!==1){setError('The save result is still unconfirmed. Inspect Connections before creating another folder.');return}setCompleted(previous=>({...previous,[saveUnknown.purpose]:found[0]!.id}));setSaveUnknown(null);setNotice('Saved connection found. Continue to finish the remaining selection.');changed()}
-  catch(failure){setError(message(failure))}finally{writeLock.current=false;setBusy(null)}
+  try{
+   const result=await api<{id:string}>('/connections',saveUnknown.body),done={...completed,[saveUnknown.purpose]:result.id}
+   setCompleted(done);setSaveUnknown(null);changed()
+   if(roles.every(role=>done[role])){clearSavedDraft();setNotice('Google Drive connections saved.');onDone?.()}
+   else setNotice('Connection saved. Continue to finish the remaining selection.')
+  }catch(failure){setError(message(failure));if(!uncertain(failure))setSaveUnknown(null)}
+  finally{writeLock.current=false;setBusy(null)}
  }
  async function save(event:FormEvent){
   event.preventDefault();if(disabled||!selected||!roles.length||writeLock.current)return
@@ -81,13 +109,16 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
   const connectionName=name.trim();if(!connectionName){setError('Give this connection a name.');return}
   writeLock.current=true;setBusy('save');setError('');setNotice('');let done={...completed}
   try{
+   const draft=await saveDraftFingerprint([selected.id,roles,connectionName,chosen])
    for(const purpose of roles){
     if(done[purpose])continue
     const suffix=roles.length>1?(purpose==='source'?' · source':' · storage'):'',body={name:connectionName.slice(0,80-suffix.length)+suffix,kind:purpose==='source'||purpose==='restore'?'google_drive':'google_drive_storage',grantId:selected.id,folderId:purpose==='source'||purpose==='recovery'?chosen:'new',...(purpose==='restore'?{restoreTarget:true}:{}),...(purpose==='recovery'?{readOnlyRecovery:true}:{})}
-    try{const result=await api<{id:string}>('/connections',body);done={...done,[purpose]:result.id};setCompleted(done);changed()}
-    catch(failure){if(uncertain(failure))setSaveUnknown({purpose,body,priorIds:connections.map(connection=>connection.id)});throw failure}
+    const slot=draft+'.'+purpose,idempotencyKey=saveKeys.current.get(slot)??savedRequestKey(draft,purpose,crypto.randomUUID()),request={...body,idempotencyKey}
+    saveKeys.current.set(slot,idempotencyKey)
+    try{const result=await api<{id:string}>('/connections',request);done={...done,[purpose]:result.id};setCompleted(done);changed()}
+    catch(failure){if(uncertain(failure))setSaveUnknown({purpose,body:request});throw failure}
    }
-   setNotice('Google Drive connections saved. Create a backup plan to choose your source and storage.');onDone?.()
+   clearSavedDraft();setNotice('Google Drive connections saved. Create a backup plan to choose your source and storage.');onDone?.()
   }catch(failure){setError(message(failure))}finally{writeLock.current=false;setBusy(null)}
  }
  async function browse(id:string,tokens:Array<string|undefined>=[undefined]){
@@ -117,7 +148,7 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
     {advanced==='restore'&&<p className="form-hint">Creates a new empty folder for reviewed file recovery. Original files are never overwritten.</p>}{advanced==='recovery'&&<p className="form-hint">Attach an existing Steelkeep archive folder with read-only access, including archives from an earlier installation.</p>}
     <details className="google-drive-advanced"><summary>Recovery options</summary><label>Connection role<select aria-label="Recovery connection role" value={advanced} onChange={event=>setAdvanced(event.target.value as typeof advanced)}><option value="">Backup source and storage</option><option value="restore">New empty restore folder</option><option value="recovery">Existing archive folder (read-only)</option></select></label></details></div></fieldset>
     {Object.keys(completed).length>0&&<p className="google-drive-notice" role="status">{Object.keys(completed).length} connection saved. Continue to finish without creating it again.</p>}
-    {saveUnknown&&<div className="google-drive-warning" role="status">The save result is not confirmed. Check the saved connections before another create request.<button type="button" className="secondary small" disabled={!!busy} onClick={()=>void reconcile()}>Check saved connections</button></div>}
+    {saveUnknown&&<div className="google-drive-warning" role="status">The save result is unconfirmed. Retry the same request to recover it.<button type="button" className="secondary small" disabled={!!busy} onClick={()=>void retrySave()}>Retry save</button></div>}
     {!roles.length&&<p className="form-hint">Select at least one use for Google Drive.</p>}
     {!!roles.length&&!selected&&grants.some(grant=>grant.status==='active')&&<p className="form-hint">Connect with Google to approve access for this selection. Earlier authorizations remain available for their existing roles.</p>}
     <div className="form-bottom"><span><ShieldCheck size={13}/>Credentials managed by Google</span><button type="submit" className="primary" disabled={disabled||!selected||!roles.length}>{busy==='save'&&<LoaderCircle size={14} className="spin"/>}{Object.keys(completed).length?'Continue':roles.length>1?'Add connections':'Add connection'}</button></div>

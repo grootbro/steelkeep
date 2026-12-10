@@ -10,6 +10,7 @@ import type {Schema} from '../server/db'
 import {Services} from '../server/services'
 import {createApp} from '../server/app'
 import {allScopes,type Principal} from '../server/auth'
+import {dashboardRecovery} from '../server/dashboard-recovery'
 
 const acceptance=process.env.STEELKEEP_ACCEPTANCE==='synthetic-server-dashboard-activity'?test:test.skip
 const statuses=['queued','running','cancelling','succeeded','failed','cancelled','interrupted'] as const
@@ -82,6 +83,43 @@ acceptance('overview exposes exact UTC status stacks and full 30-day counts beyo
   const mcp=new Client({name:'dashboard-status-activity-proof',version:'1'}),transport=new StreamableHTTPClientTransport(new URL('http://localhost/mcp'),{requestInit:{headers:{authorization:'Bearer '+reader.token}},fetch:async(input,init)=>app.handle(input instanceof Request?input:new Request(input,init))})
   await mcp.connect(transport)
   try{const result=await mcp.callTool({name:'get_overview',arguments:{}});expect(result.isError).not.toBe(true);const data=(result.structuredContent as {data:{activity:typeof overview.activity;jobSummary:typeof overview.jobSummary}}).data;expect(data.activity).toEqual(rest.activity);expect(data.jobSummary).toEqual(rest.jobSummary)}finally{await mcp.close()}
+  const recoveryUrl='http://localhost/api/v1/dashboard/recovery'
+  const recoveryRequest=(token?:string)=>app.handle(new Request(recoveryUrl,{headers:token?{authorization:'Bearer '+token}:{}}))
+  expect((await recoveryRequest()).status).toBe(401);expect((await recoveryRequest(noRead.token)).status).toBe(403)
+  const emptyRecovery=await recoveryRequest(reader.token);expect(emptyRecovery.status).toBe(200)
+  expect(await emptyRecovery.json()).toEqual({offset:0,total:1,rows:[{sourceId:source,sourceName:'Synthetic dashboard source',sourceKind:'postgres',backup:null,verifiedRestore:null}]})
+
+  const rollbackRecovery=Symbol('roll back recovery fixtures')
+  try{
+   await db.transaction().execute(async trx=>{
+    const artifact=async(day:number,deletionState:'active'|'queued'='active')=>{
+     const id=randomUUID(),recorded=sql<Date>`now()-make_interval(days=>${day})`
+     await trx.insertInto('artifacts').values({id,run_id:firstBoundary,source_id:source,storage_id:storage,object_key:id,size:'128',sha256:'a'.repeat(64),engine:'postgres',server_version:'18',tool_version:'18',created_at:recorded,checked_at:recorded,availability:'present',deletion_state:deletionState}).execute()
+     return id
+    }
+    const older=await artifact(5),latest=await artifact(4),queued=await artifact(3,'queued')
+    const proof={status:'passed',passed:true,restore:'completed',integrity:'sha256-matched'},verifiedJob=randomUUID()
+    const restoreValues={plan_id:null,type:'restore' as const,status:'succeeded',phase:'completed',source_id:source,storage_id:storage,target_id:restoreTarget,started_at:null,heartbeat_at:null,error_code:null,error_message:null,cancel_requested:false,attempt:0,execution_token:null}
+    await trx.insertInto('runs').values([
+     {...restoreValues,id:verifiedJob,idempotency_key:randomUUID(),artifact_id:older,validation:proof,finished_at:sql<Date>`now()-interval '2 days'`},
+     {...restoreValues,id:randomUUID(),idempotency_key:randomUUID(),artifact_id:latest,validation:{...proof,passed:false},finished_at:sql<Date>`now()-interval '1 day'`},
+     {...restoreValues,id:randomUUID(),idempotency_key:randomUUID(),artifact_id:queued,validation:proof,finished_at:sql<Date>`now()`},
+    ]).execute()
+    const page=await dashboardRecovery(trx,0)
+    expect(page.rows[0]).toMatchObject({sourceId:source,backup:{artifactId:latest,checkedAt:null},verifiedRestore:{artifactId:older,jobId:verifiedJob}})
+    await trx.updateTable('artifacts').set({checked_at:sql<Date>`now()`,availability:'missing'}).where('id','=',latest).execute()
+    const checked=(await dashboardRecovery(trx,0)).rows[0]
+    expect(checked.backup).toMatchObject({artifactId:latest,availability:'missing',checkedAt:expect.any(String)})
+    expect(checked.backup?.checkedAt).toMatch(/\.\d{3}Z$/)
+    expect(checked.verifiedRestore?.jobId).toBe(verifiedJob)
+    await trx.insertInto('connections').values(Array.from({length:8},(_,index)=>({id:randomUUID(),name:`Source ${index}`,kind:'google_drive' as const,config:{},secret:'SYNTHETIC_NEVER_DECRYPTED_'+nonce,check_status:'untested',checked_at:null}))).execute()
+    expect(await dashboardRecovery(trx,0)).toMatchObject({offset:0,total:9,rows:expect.arrayContaining([{sourceId:expect.any(String),sourceName:'Source 0',sourceKind:'google_drive',backup:null,verifiedRestore:null}])})
+    expect((await dashboardRecovery(trx,0)).rows).toHaveLength(8)
+    expect((await dashboardRecovery(trx,8)).rows.map(row=>row.sourceId)).toEqual([source])
+    expect(await dashboardRecovery(trx,16)).toEqual({offset:16,total:9,rows:[]})
+    throw rollbackRecovery
+   })
+  }catch(error){if(error!==rollbackRecovery)throw error}
   for(const table of ['outbox','artifacts','target_blocks','source_blocks','notification_deliveries','retention_jobs'] as const)expect((await db.selectFrom(table).selectAll().execute()).length).toBe(0)
   console.info(JSON.stringify({proof:'dashboard-status-activity',fixtureJobs:runs.size,recentJobs:overview.jobs.length,all30Days:overview.jobSummary.total,statuses:7,utcDays:14,sessionTimezone:'Pacific/Honolulu',microsecondBoundary:true,restMcpParity:true,nativeOrS3Contacts:0}))
  }finally{

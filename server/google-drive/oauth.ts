@@ -130,10 +130,13 @@ export class GoogleDriveOAuth {
   actor(initiator)
   if(typeof ticket!=='string'||!/^gdc_[a-f0-9]{64}$/.test(ticket))throw invalidState()
   return this.db.transaction().execute(async db=>{
-   const row=(await sql<GrantRow>`UPDATE google_drive_grants SET status='active',claim_hash=NULL,claim_expires_at=NULL,claimed_at=clock_timestamp() WHERE actor=${initiator} AND claim_hash=${hash(ticket)} AND status='pending' AND claim_expires_at>clock_timestamp() RETURNING *`.execute(db)).rows[0]
+   const row=(await sql<GrantRow>`SELECT * FROM google_drive_grants WHERE actor=${initiator} AND claim_hash=${hash(ticket)} AND status IN ('pending','active') AND revision=1 AND claim_expires_at>clock_timestamp() FOR UPDATE`.execute(db)).rows[0]
    if(!row)throw invalidState()
-   await audit(db,initiator,'google.authorization.connected',row.id)
-   return publicGrant(row)
+   if(row.status==='active')return publicGrant(row)
+   const claimed=(await sql<GrantRow>`UPDATE google_drive_grants SET status='active',claimed_at=clock_timestamp() WHERE id=${row.id} AND claim_expires_at>clock_timestamp() RETURNING *`.execute(db)).rows[0]
+   if(!claimed)throw invalidState()
+   await audit(db,initiator,'google.authorization.connected',claimed.id)
+   return publicGrant(claimed)
   })
  }
  async listGrants(initiator:string){actor(initiator);return(await sql<GrantRow>`SELECT id,actor,purpose,scopes,revision,status,created_at,claimed_at,revoked_at FROM google_drive_grants WHERE actor=${initiator} AND status<>'pending' ORDER BY created_at DESC LIMIT 100`.execute(this.db)).rows.map(publicGrant)}

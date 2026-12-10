@@ -54,8 +54,6 @@ jobs:
       - run: bun run typecheck
       - run: bun run typecheck:acceptance
       - run: bun run test
-      - run: bun run build
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.source_only }}
 
   google-drive:
     if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.release_only && !inputs.source_only && !inputs.postgres_native_only) }}
@@ -92,7 +90,7 @@ jobs:
           head -c 32 /dev/urandom > "$STEELKEEP_KEY_FILE"
           openssl rand -hex 32 > "$STEELKEEP_TOKEN_FILE"
       - run: bun server/migrate.ts
-      - run: bun test tests/google-drive.integration.test.ts
+      - run: bun test tests/google-drive.integration.test.ts tests/worker-recovery.integration.test.ts
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.drive_ui_only }}
       - run: bun run build
       - name: Install isolated browser

@@ -8,6 +8,8 @@ import {config} from './config'
 import {mcpHandler} from './mcp'
 import {openapiPage} from './openapi-page'
 import {OwnerAuth} from './owner-auth'
+import {metadataReadiness,workerStatus} from './readiness'
+import {dashboardRecovery,dashboardRecoveryQuery,dashboardRecoveryResponse} from './dashboard-recovery'
 import {retentionPolicyInput,retentionUpdateInput,retentionUpdateResponse,retentionPreviewResponse,retentionRunInput,retentionRunResponse,retentionJobResponse,retentionLockResponse} from './contracts'
 import {notificationChannelInput,notificationChannelUpdate,notificationChannelResponse,notificationDeliveryResponse,notificationTestInput,notificationRetryInput,notificationDeliveryDetail} from './contracts'
 import {HistoryServices} from './history'
@@ -22,9 +24,10 @@ import {ownerSetupInput,ownerLoginInput,ownerPasswordInput,ownerStatusResponse,o
 
 const params=t.Object({id:t.String({format:'uuid'})})
 const errors={400:errorResponse,401:errorResponse,403:errorResponse,404:errorResponse,409:errorResponse,422:errorResponse,429:errorResponse,405:errorResponse,416:errorResponse,500:errorResponse,503:errorResponse,504:errorResponse}
-export const capabilities={engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles.map(profile=>({...profile})),operations:['list','configure','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','google_drive','google_drive_recovery'],restore:{target:'precreated-empty',reviewExpiresSeconds:600},schedules:{missed:'skip',overlap:'skip',timezone:'IANA',upcomingCount:3},support:'Engine-specific schema/version limits apply. Native tools, helper and mounts must be provisioned; consult the documented compatibility matrix.'}
+export const capabilities={engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles.map(profile=>({...profile})),operations:['list','configure','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_recovery_evidence','google_drive','google_drive_recovery'],restore:{target:'precreated-empty',reviewExpiresSeconds:600},schedules:{missed:'skip',overlap:'skip',timezone:'IANA',upcomingCount:3},support:'Engine-specific schema/version limits apply. Native tools, helper and mounts must be provisioned; consult the documented compatibility matrix.'}
 export function createApp(services:Services){
  validateScopedTokens()
+ const ready=metadataReadiness(services.db)
  const ownerAuth=new OwnerAuth(services.db),history=new HistoryServices(services.db),planHistory=new PlanHistoryServices(services.db)
  const sessionCookie=(value:string)=>({value,httpOnly:true,sameSite:'strict' as const,secure:process.env.STEELKEEP_SECURE_COOKIE==='true',path:'/',maxAge:7*86400})
  const principals=new WeakMap<Request,ReturnType<Services['authenticate']>>()
@@ -39,7 +42,7 @@ export function createApp(services:Services){
   const origin=request.headers.get('origin')
   if(origin&&!config.allowedOrigins().includes(origin)){set.status=403;return {error:{code:'ORIGIN_NOT_ALLOWED',message:'Origin not allowed.'}}}
   const path=url.pathname.replace(/\/+$/,'')||'/'
-  if((path==='/api/v1/health'||path==='/api/v1/google-drive/oauth/callback')&&request.method==='GET')return
+  if(['/api/v1/health','/api/v1/ready','/api/v1/google-drive/oauth/callback'].includes(path)&&request.method==='GET')return
   if((path==='/api/v1/auth/status'&&request.method==='GET')||(['/api/v1/auth/setup','/api/v1/auth/setup-link/claim','/api/v1/auth/login','/api/v1/auth/logout','/api/v1/session/logout'].includes(path)&&request.method==='POST'))return
   const principal=await authenticate(request)
   // Actual route guards own permissions; path aliases cannot downgrade a command scope.
@@ -59,6 +62,12 @@ export function createApp(services:Services){
  .get('/openapi',()=>new Response(openapiPage,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}}),{beforeHandle:guard('read'),detail:{hide:true}})
  .get('/openapi/assets/scalar.js',()=>new Response(Bun.file(new URL('../node_modules/@scalar/api-reference/dist/browser/standalone.js',import.meta.url)),{headers:{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'}}),{beforeHandle:guard('read'),detail:{hide:true}})
  .get('/api/v1/health',()=>({status:'ok',version:'0.1.0'}),{response:{200:t.Object({status:t.String(),version:t.String()})},detail:{operationId:'health',security:[]}})
+ .get('/api/v1/ready',async({set})=>{
+  if(await ready())return {status:'ready' as const}
+  set.status=503;return {error:{code:'METADATA_NOT_READY',message:'The metadata database or schema is unavailable.'}}
+ },{response:{200:t.Object({status:t.Literal('ready')}),503:errorResponse},detail:{operationId:'readiness',security:[],description:'Checks the metadata database and required schema. Worker liveness is reported separately.'}})
+ .get('/api/v1/worker/status',()=>workerStatus(services.db),{response:{200:t.Object({status:t.Union([t.Literal('online'),t.Literal('stale'),t.Literal('offline')]),heartbeatAt:t.Nullable(t.String())}),...errors},beforeHandle:guard('read'),detail:{operationId:'getWorkerStatus',description:'Worker heartbeat. Online means the worker reported within 30 seconds.'}})
+ .get('/api/v1/dashboard/recovery',({query})=>dashboardRecovery(services.db,query.offset??0),{query:dashboardRecoveryQuery,response:{200:dashboardRecoveryResponse,...errors},beforeHandle:guard('read'),detail:{operationId:'getDashboardRecovery',description:'Latest retained snapshot, recorded availability check, and latest verified restore of a retained snapshot for each paged source.'}})
  .get('/api/v1/auth/status',({request})=>ownerAuth.status(request),{response:{200:ownerStatusResponse,...errors},detail:{operationId:'getAuthStatus',security:[]}})
  .post('/api/v1/auth/setup-link',async({request,set})=>{const result=await ownerAuth.issueSetupLink(request);set.status=201;return result},{response:{201:setupLinkResponse,...errors},detail:{operationId:'issueSetupLink',security:[{installationToken:[]}],description:'Generate a single-use five-minute setup capability using the actual installation bearer key. Browser and agent sessions cannot issue links. The capability grants no workspace scopes.'}})
  .post('/api/v1/auth/setup-link/claim',async({body,cookie})=>{const result=await ownerAuth.claimSetupLink(body.code);cookie.steelkeep_session.set({...sessionCookie(result.token),maxAge:300});return result.response},{body:setupLinkClaimInput,response:{200:setupLinkClaimResponse,...errors},detail:{operationId:'claimSetupLink',security:[],description:'Redeem a single-use setup capability from a JSON body for a short-lived setup-only HttpOnly cookie. Invalid, expired and already-used links have the same refusal.'}})
