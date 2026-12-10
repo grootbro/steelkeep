@@ -7,6 +7,7 @@ import type {Kysely} from 'kysely'
 import type {Schema} from './db'
 import type {Manifest} from './engines/types'
 import {AppError,allowedHost,unseal} from './security'
+import type {HeadResponse} from './artifact-availability'
 import {GoogleDriveClient,type DriveFile} from './google-drive/client'
 import {GoogleDriveOAuth} from './google-drive/oauth'
 export {isStorageKind} from '../shared/connections'
@@ -35,12 +36,12 @@ export function driveClient(db:Kysely<Schema>,row:StoredConnection,signal:AbortS
   return oauth.accessToken(grantId,purpose,requestSignal,forceRefresh)
  }})
 }
-export async function storedHead(db:Kysely<Schema>,row:StoredConnection,key:string,signal:AbortSignal){
+export async function storedHead(db:Kysely<Schema>,row:StoredConnection,key:string,signal:AbortSignal):Promise<HeadResponse>{
  if(row.kind==='google_drive_storage'){
   const file=await driveClient(db,row,signal).metadata(key)
   if(file.trashed||!file.parents?.includes(String(row.config.folderId)))throw new AppError('DRIVE_ARCHIVE_MOVED','The archive is trashed or outside its configured folder.',409)
   if(file.appProperties?.sha256&&file.properties?.sha256&&file.appProperties.sha256!==file.properties.sha256)throw new AppError('DRIVE_METADATA_CHANGED','Google Drive archive ownership metadata is inconsistent.',409)
-  return {ContentLength:Number(file.size),Metadata:{sha256:file.appProperties?.sha256??file.properties?.sha256??'',engine:file.appProperties?.engine??file.properties?.engine??''}}
+  return {ContentLength:Number(file.size),Metadata:{sha256:file.appProperties?.sha256??file.properties?.sha256??'',engine:file.appProperties?.engine??file.properties?.engine??''},contentSha256:file.sha256Checksum}
  }
  if(row.kind!=='s3')throw new AppError('INVALID_STORAGE','Choose S3 or Google Drive storage.')
  const c=row.config as StorageConfig,client=storageClient(c,unseal<S3Secret>(row.secret))
@@ -76,8 +77,7 @@ export async function publishStoredArchive(db:Kysely<Schema>,row:StoredConnectio
   const descriptorBytes=new TextEncoder().encode(json),written=await client.uploadOrReconcileFile({id:recoveryId,parentId:String(row.config.folderId),name:filename+'.recovery.json',mimeType:'application/json',body:descriptorBytes,appProperties:{steelkeepRecovery:'1',archiveId,artifactId:input.artifactId},properties:{steelkeepRecovery:'1',archiveId,artifactId:input.artifactId}})
   await verifyDriveContent(client,written,{size:descriptorBytes.byteLength,sha256:createHash('sha256').update(descriptorBytes).digest('hex')},signal)
   const head=await storedHead(db,row,archiveId,signal)
-  const observed=await client.metadata(archiveId)
-  if(observed.sha256Checksum&&observed.sha256Checksum!==input.sha256)throw new AppError('CHECKSUM_MISMATCH','Google Drive reported a different content checksum.')
+  if(head.contentSha256&&head.contentSha256!==input.sha256)throw new AppError('CHECKSUM_MISMATCH','Google Drive reported a different content checksum.')
   if(head.ContentLength!==input.size||head.Metadata?.sha256!==input.sha256)throw new AppError('ARTIFACT_SIZE_MISMATCH','Google Drive archive metadata differs from the captured archive.')
   return archiveId
  }

@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test'
 import {definitiveBackupRefusal,readPendingBackups,writePendingBackups} from '../src/pending-backups'
 
-test('only a definitive plan refusal can discard the first backup request key',()=>{
+test('only a definitive plan refusal can discard a backup request key',()=>{
   expect(definitiveBackupRefusal(404,'NOT_FOUND')).toBe(true)
   expect(definitiveBackupRefusal(409,'SOURCE_BUSY')).toBe(true)
   expect(definitiveBackupRefusal(409,'SOURCE_BLOCKED')).toBe(true)

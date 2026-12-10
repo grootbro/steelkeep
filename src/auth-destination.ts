@@ -1,5 +1,7 @@
 export function authDestination(currentUrl:string){
-  const current=new URL(currentUrl),candidate=current.searchParams.get('next')??current.pathname
+  const current=new URL(currentUrl),next=current.searchParams.get('next')
+  current.searchParams.delete('signedOut')
+  const candidate=next??current.pathname+current.search+(current.hash.startsWith('#setup=')?'':current.hash)
   if(!candidate.startsWith('/')||candidate.startsWith('//')||candidate.includes('\\'))return '/'
   const url=new URL(candidate,current.origin)
   const section=['/','/overview','/connections','/plans','/backups','/jobs','/settings'].includes(url.pathname)

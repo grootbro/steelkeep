@@ -14,6 +14,7 @@ import {PendingSnapshotDeletions} from './snapshot-deletion'
 import {SnapshotCleanupHistory} from './snapshot-cleanup-history'
 import {JobInspection} from './job-inspection'
 import {PlanCard} from './plan-card'
+import {isBackupPlanSource,isBackupPlanStorage} from './plan-connections'
 import {PlanBrowser} from './plan-browser'
 import type {BrowsedPlan} from './plan-browser-types'
 import {ConfigurationSections} from './configuration-sections'
@@ -101,7 +102,8 @@ function ConnectedWorkspace({section,connectionId,overview,user}:{section:string
       try{savePending(previous=>{const next={...previous};delete next[plan.id];return next})}catch{setNotice('The job was accepted, but its local recovery bookmark could not be cleared. Use the displayed job before another run.')}
     }catch(error){
       if(!submitted)setNotice(error instanceof Error?error.message:'The browser could not save this request key. No new backup request was sent.')
-      else if(pending||!(error instanceof ApiError)||!definitiveBackupRefusal(error.status,error.code))setNotice('The backup start result is unknown. Use Recover run result to retrieve the same operation.')
+      // The service looks up the original job under the key lock before these refusals.
+      else if(!(error instanceof ApiError)||!definitiveBackupRefusal(error.status,error.code))setNotice('The backup start result is unknown. Use Recover run result to retrieve the same operation.')
       else{try{savePending(previous=>{const next={...previous};delete next[plan.id];return next})}catch{}setNotice(error.message)}
     }finally{setBusy(false);refresh()}
   }
@@ -133,7 +135,7 @@ function ConnectedWorkspace({section,connectionId,overview,user}:{section:string
     setTestingConnection(connection.id)
     try{await act(async()=>{const result=await api<{status:string;error?:string}>(`/connections/${connection.id}/test`,{});if(result.status==='failed')throw new Error(result.error??'The connection check failed.');if(result.status==='stale')throw new Error('The connection changed during its check. Test the current settings again.')})}finally{setTestingConnection(null)}
   }
-  const needsConnection=section==='overview'&&(!data?.connections.some(connection=>!isStorageKind(connection.kind)&&!connection.config.restoreTarget&&!connection.blocked&&connection.check_status==='available')||!data?.connections.some(connection=>isStorageKind(connection.kind)&&connection.check_status==='available'))
+  const needsConnection=section==='overview'&&(!data?.connections.some(connection=>isBackupPlanSource(connection)&&!connection.blocked&&connection.check_status==='available')||!data?.connections.some(connection=>isBackupPlanStorage(connection)&&connection.check_status==='available'))
   const action=!can('configure')?null:section==='connections'||needsConnection?<button className="primary" onClick={()=>showConnection()}><Plus size={16}/>Add connection</button>:['plans','overview'].includes(section)?<button className="primary" onClick={()=>showPlan()}><Plus size={16}/>Create plan</button>:null
   return <div className="app" data-theme={appearance.theme}><a className="skip-link" href="#main-content">Skip to content</a><Sidebar section={section} user={user} open={menu} onClose={()=>setMenu(false)} onNavigate={()=>{setMenu(false);setFilter('all');setSearch('')}} onAccount={()=>{setConfigurationSection('account');setMenu(false)}} onSignOut={()=>void act(async()=>{await api('/auth/logout',{});returnToSignIn()})} signingOut={busy} activeJobs={jobs.filter(active).length} themeButton={<ThemeButton appearance={appearance} className="icon-button sidebar-theme-toggle"/>}/>{menu&&<button className="nav-overlay" aria-label="Close navigation" onClick={()=>setMenu(false)}/>}
     <main id="main-content"><div className="mobile-bar"><button className="icon-button" aria-label="Open navigation" onClick={()=>setMenu(true)}><Menu size={20}/></button><Brand size={22}/><ThemeButton appearance={appearance} className="icon-button mobile-theme-toggle"/></div><div className="page">{!connectionId&&<header className="page-header"><h1>{title}</h1><div className="actions"><span className="refresh-state">{overview.isFetching?<><LoaderCircle size={12} className="spin"/>Updating</>:<>Updated {date(data?.serverTime)}</>}</span><button className="icon-button" aria-label="Refresh workspace" onClick={refresh}><RefreshCw size={17}/></button>{section==='connections'&&can('configure')&&data?.connections.some(connection=>connection.kind==='google_drive_storage')&&<button className="secondary" onClick={()=>setModal('drive-recovery')}>Drive recovery</button>}{action}</div></header>}

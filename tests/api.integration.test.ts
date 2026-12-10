@@ -75,10 +75,30 @@ test('job plus dispatch outbox survive API call and retry returns same job',asyn
     expect(first.status).toBe('queued')
     const dispatch=await db.selectFrom('outbox').selectAll().where('run_id','=',first.id).executeTakeFirst()
     expect(dispatch?.dispatched_at).toBeNull()
-    expect((await service.cancel(first.id)).status).toBe('cancelled')
+    expect(await service.cancel(first.id)).toMatchObject({status:'cancelled',phase:'cancelled'})
   }finally{
     const ids=(await db.selectFrom('runs').select('id').where('plan_id','=',plan.id).execute()).map(r=>r.id)
     if(ids.length){await db.deleteFrom('events').where('run_id','in',ids).execute();await db.deleteFrom('outbox').where('run_id','in',ids).execute();await db.deleteFrom('runs').where('id','in',ids).execute()}
+    await db.deleteFrom('plans').where('id','=',plan.id).execute()
+    await db.deleteFrom('connections').where('id','in',[source.id,storage.id]).execute()
+  }
+})
+
+test('renaming a scheduled plan preserves an unprocessed slot and pause/resume schedules anew',async()=>{
+  const service=new Services(db)
+  const source=await service.createConnection({name:'Synthetic schedule source',kind:'postgres',host:'127.0.0.1',port:54372,database:'source',user:'backup_reader',password:'synthetic',tls:false})
+  const storage=await service.createConnection({name:'Synthetic schedule storage',kind:'s3',endpoint:'http://127.0.0.1:54373',bucket:'steelkeep-test',accessKey:'synthetic',secretKey:'synthetic'})
+  const plan=await service.createPlan({name:'Synthetic schedule',sourceId:source.id,storageId:storage.id,timezone:'UTC',cron:'0 3 * * *'})
+  try{
+    const due=new Date('2025-01-01T03:00:00Z')
+    await db.updateTable('plans').set({next_due:due}).where('id','=',plan.id).execute()
+    const settings={name:'Renamed schedule',timezone:'UTC',cron:'0 3 * * *',enabled:true}
+    expect((await service.updatePlan(plan.id,settings)).next_due).toEqual(due)
+    expect((await service.updatePlan(plan.id,{...settings,enabled:false})).next_due).toBeNull()
+    const resumed=await service.updatePlan(plan.id,settings)
+    expect(resumed.next_due).not.toBeNull()
+    expect(resumed.next_due!.getTime()).toBeGreaterThan(due.getTime())
+  }finally{
     await db.deleteFrom('plans').where('id','=',plan.id).execute()
     await db.deleteFrom('connections').where('id','in',[source.id,storage.id]).execute()
   }

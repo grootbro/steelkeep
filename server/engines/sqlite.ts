@@ -6,12 +6,16 @@ import {createHash} from 'node:crypto'
 import {setImmediate as yieldTurn} from 'node:timers/promises'
 import {AppError} from '../security'
 import {runTool,toolEnv,assertArchiveSize} from '../process'
-import {digest} from './database'
+import {digest,manifestComparison} from './database'
 import type {AdapterOptions,EngineAdapter,Identity,Manifest,EnginePhase} from './types'
 
 const quote=(name:string)=>'"'+name.replaceAll('"','""')+'"'
 const metaQuote=(name:string)=>JSON.stringify(name)
 const maxRowBytes=8*1024*1024
+type SchemaRow={type:string;name:string;tbl_name:string;sql:string|null}
+const sqliteSchema=(db:Database,legacy=false)=>db.query<SchemaRow,[]>(
+  `SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE '${legacy?'sqlite_%':'sqlite!_%'}' ESCAPE '!' ORDER BY type,name`
+).all()
 
 export async function sqliteIdentity(path:string,target:boolean){
   if(!isAbsolute(path))throw new AppError('INVALID_SQLITE_PATH','Use an absolute SQLite database path.')
@@ -38,6 +42,7 @@ export class SQLiteAdapter implements EngineAdapter {
   readonly failureSignal=new AbortController().signal
   private db?:Database
   private bound?:Awaited<ReturnType<typeof sqliteIdentity>>
+  private verifiedLegacy?:Manifest
   constructor(private options:AdapterOptions){}
   private check(){if(this.options.signal.aborted)throw new AppError('CANCELLED','Operation cancelled.')}
   async connect(){
@@ -69,16 +74,15 @@ export class SQLiteAdapter implements EngineAdapter {
     if(!this.db)throw new AppError('DATABASE_UNAVAILABLE','The SQLite session is not open.')
     return this.capture(this.db,await this.identity())
   }
-  private async capture(db:Database,identity:Identity):Promise<Manifest>{
+  private async capture(db:Database,identity:Identity,schema=sqliteSchema(db)):Promise<Manifest>{
     this.check()
     const integrity=db.query('PRAGMA integrity_check').all() as Array<Record<string,unknown>>
     if(integrity.length!==1||Object.values(integrity[0])[0]!=='ok')throw new AppError('SQLITE_INTEGRITY','SQLite integrity checks did not pass.')
     if(db.query('PRAGMA foreign_key_check').get())throw new AppError('SQLITE_CONSTRAINTS','SQLite contains a foreign key violation.')
-    const schema=db.query("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all() as Array<{type:string;name:string;tbl_name:string;sql:string|null}>
     if(schema.some(row=>/CREATE\s+VIRTUAL\s+TABLE/i.test(row.sql??'')))throw new AppError('UNSUPPORTED_SCHEMA','SQLite virtual tables and extension modules require dedicated recovery validation.')
     const tables=schema.filter(row=>row.type==='table')
     if(tables.length>500)throw new AppError('RESOURCE_LIMIT','SQLite backups are limited to 500 ordinary tables.')
-    const data:Record<string,unknown>={}
+    const data:Record<string,unknown>=Object.create(null)
     for(const table of tables){
       this.check();await yieldTurn();this.check()
       const columns=db.query(`PRAGMA table_xinfo(${quote(table.name)})`).all() as Array<{name:string;hidden:number}>
@@ -110,6 +114,25 @@ export class SQLiteAdapter implements EngineAdapter {
     const userVersion=db.query('PRAGMA user_version').get(),applicationId=db.query('PRAGMA application_id').get()
     return {format:1,...identity,objects:{schema:digest(schema),userVersion:digest(userVersion),applicationId:digest(applicationId)},data,sequences:{values:sequences}}
   }
+  private async inspectArchivedManifest(file:string,expected:Manifest){
+    const snapshot=new Database(file,{readonly:true,strict:true,create:false})
+    try{
+      snapshot.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF')
+      const schema=sqliteSchema(snapshot)
+      if(digest(schema)===expected.objects.schema&&schema.every(row=>row.type!=='table'||Object.hasOwn(expected.data,row.name)))return
+      // Old manifests omitted names matching an unescaped LIKE pattern and lost
+      // __proto__ table rows. Validate the old view against the SHA-verified archive,
+      // then use its complete manifest to verify the restored target.
+      const legacy=sqliteSchema(snapshot,true)
+      const full=await this.capture(snapshot,expected,schema)
+      const legacyData=Object.fromEntries(legacy.filter(row=>row.type==='table'&&row.name!=='__proto__').map(row=>[row.name,full.data[row.name]]))
+      if(!manifestComparison(expected,{...full,objects:{...full.objects,schema:digest(legacy)},data:legacyData}).passed)throw new AppError('INVALID_ARCHIVE','SQLite archive contents do not match the recorded source manifest.')
+      return full
+    }finally{snapshot.close()}
+  }
+  compare(expected:Manifest,actual:Manifest){
+    return manifestComparison(this.verifiedLegacy??expected,actual)
+  }
   async backup(file:string,dir:string,signal:AbortSignal,phase:EnginePhase){
     const source=await this.identity()
     const toolVersion=await runTool('sqlite3',['--version'],{signal,env:toolEnv(),capture:true,timeoutMs:10000})
@@ -127,10 +150,13 @@ export class SQLiteAdapter implements EngineAdapter {
     const identity=await this.identity()
     if(identity.database.toLowerCase()===expected.database.toLowerCase()||identity.binding===expected.binding)throw new AppError('SOURCE_TARGET_CONFLICT','The SQLite target aliases the recorded source file.')
     if(!await this.empty())throw new AppError('TARGET_NOT_EMPTY','SQLite target contains database objects.')
+    this.verifiedLegacy=await this.inspectArchivedManifest(file,expected)
     const toolVersion=await runTool('sqlite3',['--version'],{signal,env:toolEnv(),capture:true,timeoutMs:10000})
     const script=join(dir,'restore-commands.txt')
     await writeFile(script,`.bail on\n.timeout 10000\n.restore ${metaQuote(file)}\n`,{mode:0o600,flag:'wx'})
     await this.options.checkpoint?.();this.check()
+    await this.identity()
+    if(!await this.empty())throw new AppError('TARGET_NOT_EMPTY','SQLite target contents appeared before the native restore.')
     // URI mode=rw refuses to recreate a target deleted after preflight.
     await runTool('sqlite3',['-batch','-bail',pathToFileURL(this.bound!.path).href+'?mode=rw'],{signal,env:toolEnv(),stdinFile:script})
     // Refresh the readonly handle after the native page-level restore.
