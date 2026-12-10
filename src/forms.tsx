@@ -93,7 +93,7 @@ export function ConnectionForm({connection,onDone,onReload,connections=[],scopes
           {kind==='redis'?<label>Logical database<input name="dbIndex" type="number" min={0} max={15} defaultValue={Number(c.dbIndex??0)} disabled={editing} required/></label>:<label>Database<input name="database" maxLength={63} required disabled={editing} defaultValue={String(c.database??'')} placeholder="app"/></label>}
           <div className="field-pair"><label>Username<input name="user" maxLength={80} defaultValue={String(c.user??(kind==='redis'?'default':''))} required autoComplete="off"/></label><label>{editing?'New password':'Password'}<input name="password" maxLength={1024} type="password" required={!editing} autoComplete="new-password" placeholder={editing?'Leave blank to keep the saved password':undefined}/></label></div>
           {kind==='mongodb'&&<label>Authentication database<input name="authDatabase" defaultValue={String(c.authDatabase??'admin')} disabled={editing} maxLength={63} required/></label>}
-          <label className="checkbox"><input type="checkbox" name="tls" defaultChecked={editing?c.tls===true:true}/>Verify TLS certificate</label><p className="form-hint">Use the address reachable from the Steelkeep server and worker. It must be included in the installation’s allowed hosts.</p>
+          <label className="checkbox"><input type="checkbox" name="tls" defaultChecked={editing?c.tls===true:true}/>Use verified TLS</label><p className="form-hint">Use the address reachable from the Steelkeep server and worker. It must be included in the installation’s allowed hosts.</p>
         </>}
         {target&&<p className="form-hint">{destinationRequirement(kind)}</p>}
       </div>
