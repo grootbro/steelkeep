@@ -116,8 +116,10 @@ export class DatabaseSession {
       await this.query("SET bytea_output TO 'hex'")
       await this.query("SET lc_monetary TO 'C'")
     }else{
+      // Match the native MySQL client when the connection explicitly opts out of TLS.
       this.maria=await mysql.createConnection({host:this.config.host,port:this.config.port,database:this.config.database,user:this.config.user,password:this.secret.password,
-        ssl:this.config.tls?{rejectUnauthorized:true,verifyIdentity:true}:undefined,connectTimeout:5000,multipleStatements:false,supportBigNumbers:true,bigNumberStrings:true,dateStrings:true,timezone:'Z'})
+        ssl:this.config.tls?{rejectUnauthorized:true,verifyIdentity:true}:undefined,allowPublicKeyRetrieval:this.engine==='mysql'&&this.config.tls===false,
+        connectTimeout:5000,multipleStatements:false,supportBigNumbers:true,bigNumberStrings:true,dateStrings:true,timezone:'Z'})
       this.maria.on('error',this.connectionLost)
       await this.query("SET time_zone = '+00:00'")
       if(this.engine==='mysql')await this.query('SET SESSION information_schema_stats_expiry=0')
