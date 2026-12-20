@@ -166,6 +166,13 @@ async function claim(db:DB,worker:string,input:z.infer<typeof poll>){
  return {job:{...job,lease,maxBytes:maxFileUpload}}
 }
 
+export async function publishFileArchive(client:ReturnType<typeof driveClient>,id:string,parentId:string,job:{id:string;sha256:string;size:number},body:Blob,signal:AbortSignal){
+ // Drive recognizes .tar and returns application/x-tar even for a generic binary upload.
+ const file=await client.uploadOrReconcileFile({id,parentId,name:'steelkeep-files-'+job.id+'.tar',
+  body,mimeType:'application/x-tar',appProperties:{steelkeepFiles:'1',jobId:job.id,sha256:job.sha256}})
+ await verifyDriveContent(client,file,job,signal)
+}
+
 export async function workerRequest(db:DB,request:Request,action:string){
  const token=request.headers.get('authorization')?.match(/^Bearer (skfw_[a-f0-9]{64})$/)?.[1]
  if(!token||request.headers.has('cookie')||request.headers.has('origin'))throw denied()
@@ -227,9 +234,7 @@ export async function workerRequest(db:DB,request:Request,action:string){
     WHERE ${active(worker,l)} AND j.status='uploading' RETURNING j.id`.execute(db)
   if(!ready.rows.length)throw lost()
   writing=true
-  const file=await client.uploadOrReconcileFile({id:fileId,parentId:String(store.config.folderId),name:'steelkeep-files-'+l.id+'.tar',
-   body:Bun.file(path),mimeType:'application/octet-stream',appProperties:{steelkeepFiles:'1',jobId:l.id,sha256:l.sha256}})
-  await verifyDriveContent(client,file,l,signal)
+  await publishFileArchive(client,fileId,String(store.config.folderId),l,Bun.file(path),signal)
   const completed=await sql`UPDATE file_jobs j SET status='succeeded',size=${size},sha256=${l.sha256},finished_at=clock_timestamp(),lease_hash=NULL
    FROM file_plans p WHERE ${active(worker,l)} AND j.status='uploading' RETURNING j.id`.execute(db)
   if(!completed.rows.length)throw lost()

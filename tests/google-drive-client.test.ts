@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test'
 import {GoogleDriveClient,driveFile,driveId,driveExportFormat,type DriveFile,type DriveClientOptions} from '../server/google-drive/client'
 import {safeFailure} from '../server/security'
+import {publishFileArchive} from '../server/server-files'
 
 const id='syntheticFileId12345',parentId='syntheticFolder12345',sha256='a'.repeat(64)
 const fixture=(input:Partial<DriveFile>={}):DriveFile=>({id,name:'sample.txt',mimeType:'text/plain',parents:[parentId],size:'3',version:'1',trashed:false,capabilities:{canDownload:true},...input})
@@ -9,6 +10,24 @@ function client(fetcher:(input:RequestInfo|URL,init?:RequestInit)=>Promise<Respo
  return new GoogleDriveClient({signal:AbortSignal.timeout(10000),getAccessToken:async()=>'synthetic-access-token',fetch:fetcher as typeof fetch,...options})
 }
 async function bytes(file:{body:AsyncIterable<Uint8Array>;close():void}){try{const result:Uint8Array[]=[];for await(const chunk of file.body)result.push(chunk);return Buffer.concat(result)}finally{file.close()}}
+
+test('worker tar uploads match Drive receipts and still require a valid content digest',async()=>{
+ const job={id:'synthetic-job',sha256,size:3}
+ let checksum=sha256
+ const drive=client(async(_,init)=>{
+  if(init?.method==='POST'){
+   expect(new Headers(init.headers).get('x-upload-content-type')).toBe('application/x-tar')
+   return new Response(null,{headers:{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=synthetic-session'}})
+  }
+  expect(init?.method).toBe('PUT')
+  return json(fixture({name:'steelkeep-files-synthetic-job.tar',mimeType:'application/x-tar',
+   sha256Checksum:checksum,appProperties:{steelkeepFiles:'1',jobId:job.id,sha256}}))
+ })
+ const publish=()=>publishFileArchive(drive,id,parentId,job,new Blob(['tar']),AbortSignal.timeout(1000))
+ await publish()
+ checksum='b'.repeat(64)
+ await expect(publish()).rejects.toMatchObject({code:'CHECKSUM_MISMATCH'})
+})
 
 test('Drive metadata remains typed and opaque; unsafe IDs and unsupported Workspace types refuse before HTTP',async()=>{
  expect(driveFile(fixture({size:'9007199254740993',version:'9007199254740994'})).size).toBe('9007199254740993')
