@@ -13,6 +13,9 @@ import {driveId,driveExportFormat,type DriveFile,type DriveContent,type GoogleDr
 
 const magic=Buffer.from('SKDRV001'),headerBytes=52,tagBytes=16,maxInventoryBytes=1024*1024
 const maxEntries=1000,maxDepth=32,maxContentBytes=maxArchiveBytes-8*1024*1024
+const maxExportBytes=10*1024*1024
+const captureReserve=128*1024*1024+(maxArchiveBytes-maxContentBytes)
+type ScratchStats=(path:string)=>Promise<{bavail:number;bsize:number}>
 const folderMime='application/vnd.google-apps.folder'
 const supportedExports=new Set(['application/vnd.google-apps.document','application/vnd.google-apps.spreadsheet','application/vnd.google-apps.presentation'])
 const profile='google-drive-folder-v1'
@@ -140,7 +143,7 @@ export class GoogleDriveAdapter implements EngineAdapter {
  private bound?:Identity
  private root?:DriveFile
  private restored?:DriveArchiveInventory
- constructor(private options:AdapterOptions,private client:DriveSourceClient,private storageFolderId?:string){this.signal=options.signal}
+ constructor(private options:AdapterOptions,private client:DriveSourceClient,private storageFolderId?:string,private scratchStats:ScratchStats=statfs){this.signal=options.signal}
  private async checkpoint(){checkSignal(this.signal);await this.options.checkpoint?.();checkSignal(this.signal)}
  private folder(){const id=driveId(String(this.options.config.folderId??this.options.config.database??''));if(this.options.config.database!==id)throw new AppError('IDENTITY_UNCERTAIN','The configured Drive folder identity is inconsistent.');return id}
  async connect(){this.bound=await this.identity();return this.bound}
@@ -176,15 +179,41 @@ export class GoogleDriveAdapter implements EngineAdapter {
   entries.sort(byId);return {identity,root,entries}
  }
  private metadataMatches(entry:DriveArchiveEntry,file:DriveFile){return !file.trashed&&!file.driveId&&file.id===entry.id&&file.version===entry.version&&file.name===entry.name&&file.mimeType===entry.mimeType&&file.parents.length===1&&file.parents[0]===entry.parentId}
- private async capture(entry:DriveArchiveEntry,file?:string):Promise<{size:number;sha256:string}>{
+ private async capture(entry:DriveArchiveEntry,staging?:{file:string;dir:string;remaining:number}):Promise<{size:number;sha256:string}>{
   await this.checkpoint();const before=await this.client.metadata(entry.id)
   if(!this.metadataMatches(entry,before))throw new AppError('GOOGLE_DRIVE_SOURCE_CHANGED','A Drive entry changed during capture; no complete snapshot was published.')
   if(before.capabilities.canDownload!==true)throw new AppError('GOOGLE_DRIVE_DOWNLOAD_FORBIDDEN','A selected Drive file cannot be downloaded; the backup cannot claim a complete folder.')
+  const exporting=before.mimeType.startsWith('application/vnd.google-apps.')
+  const remaining=staging?.remaining??maxContentBytes
+  const limit=exporting?Math.min(remaining,maxExportBytes):Number(before.size)
+  if(!Number.isSafeInteger(limit)||limit<0||limit>remaining)throw new AppError('RESOURCE_LIMIT','The selected Drive folder exceeds the archive resource limit or has an unknown file size.')
+  if(staging){
+   // The private file remains live until its encrypted copy has been streamed.
+   // Probe this filesystem on every entry, independent of the optional data mount.
+   let available:number
+   try{const stats=await this.scratchStats(staging.dir);available=stats.bavail*stats.bsize}
+   catch{throw new AppError('DISK_CHECK_FAILED','Cannot check temporary storage for Drive capture.')}
+   if(!Number.isSafeInteger(available)||available<2*limit+captureReserve)throw new AppError('DISK_SPACE','Drive capture needs space for the temporary file, its encrypted copy and the archive reserve.')
+  }
   let content:DriveContent|undefined,output:Awaited<ReturnType<typeof open>>|undefined,size=0,lastCheckpoint=Date.now();const hash=createHash('sha256')
   try{
-   content=before.mimeType.startsWith('application/vnd.google-apps.')?await this.client.export(before,entry.archiveMimeType!):await this.client.download(before)
-   if(file)output=await open(file,'wx',0o600)
-   for await(const chunk of content.body){checkSignal(this.signal);if(Date.now()-lastCheckpoint>=1000){await this.checkpoint();lastCheckpoint=Date.now()}size+=chunk.byteLength;if(size>maxContentBytes||(before.mimeType.startsWith('application/vnd.google-apps.')&&size>10*1024*1024))throw new AppError('RESOURCE_LIMIT','A Drive file exceeds its bounded binary or Workspace-export profile.');hash.update(chunk);if(output){let offset=0;while(offset<chunk.byteLength){const result=await output.write(chunk,offset,chunk.byteLength-offset);if(!result.bytesWritten)throw new AppError('DISK_SPACE','The private Drive capture could not be written.');offset+=result.bytesWritten}}}
+   content=exporting?await this.client.export(before,entry.archiveMimeType!):await this.client.download(before)
+   if(staging)output=await open(staging.file,'wx',0o600)
+   for await(const chunk of content.body){
+    checkSignal(this.signal)
+    if(Date.now()-lastCheckpoint>=1000){await this.checkpoint();lastCheckpoint=Date.now()}
+    size+=chunk.byteLength
+    if(size>limit)throw new AppError('RESOURCE_LIMIT','A Drive file exceeds its declared size or remaining archive budget.')
+    hash.update(chunk)
+    if(output){
+     let offset=0
+     while(offset<chunk.byteLength){
+      const result=await output.write(chunk,offset,chunk.byteLength-offset)
+      if(!result.bytesWritten)throw new AppError('DISK_SPACE','The private Drive capture could not be written.')
+      offset+=result.bytesWritten
+     }
+    }
+   }
   }finally{content?.close();await output?.close()}
   const sha256=hash.digest('hex'),after=await this.client.metadata(entry.id)
   if(!this.metadataMatches(entry,after)||(!before.mimeType.startsWith('application/vnd.google-apps.')&&(before.size!==String(size)||(before.sha256Checksum&&before.sha256Checksum!==sha256))))throw new AppError('GOOGLE_DRIVE_SOURCE_CHANGED','Drive content or its version changed during capture; no complete snapshot was published.')
@@ -206,7 +235,13 @@ export class GoogleDriveAdapter implements EngineAdapter {
   await phase('capturing-files','Capturing the selected Drive tree and portable Workspace exports with version and SHA-256 checks.')
   const self=this
   async function* entries(){for(const entry of initial.entries)if(entry.kind==='file'){
-   const captured=join(temporary,randomUUID());try{Object.assign(entry,await self.capture(entry,captured));total+=entry.size!;if(total>maxContentBytes)throw new AppError('RESOURCE_LIMIT','The selected Drive folder exceeds the archive resource limit.');yield frame({type:'file',id:entry.id,size:entry.size});if(entry.size)for await(const chunk of createReadStream(captured))yield chunk}finally{await rm(captured,{force:true})}
+   const captured=join(temporary,randomUUID())
+   try{
+    Object.assign(entry,await self.capture(entry,{file:captured,dir:temporary,remaining:maxContentBytes-total}))
+    total+=entry.size!
+    yield frame({type:'file',id:entry.id,size:entry.size})
+    if(entry.size)for await(const chunk of createReadStream(captured))yield chunk
+   }finally{await rm(captured,{force:true})}
   }await self.recheckTree(initial);const inventory=self.snapshot(initial.root,initial.entries);manifest=makeManifest(initial.identity,inventory);yield frame({type:'manifest',inventory})}
   try{
    const output=await open(file,'wx',0o600);try{await output.writeFile(header)}finally{await output.close()}

@@ -3,6 +3,7 @@ import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react'
 import {ArrowUpRight,CheckCircle2,Download,FolderOpen,LoaderCircle,RefreshCw,ShieldCheck} from 'lucide-react'
 import {api,ApiError,type Connection} from './state'
 import {bytes,date} from './ui'
+import {rememberFolder,type ServerPlanIntent} from './server-plan-intent'
 import './google-drive.css'
 
 type Purpose='source'|'storage'|'restore'|'recovery'
@@ -41,14 +42,14 @@ function authorizationUrl(value:string,redirectUri:string|null){
 }
 
 /** OAuth claims stay in memory; raw Google credentials are never entered or stored here. */
-export function GoogleDriveConnectionForm(props:DriveProps&{onDone:()=>void}){return <GoogleDriveFlow {...props} mode="connection"/>}
+export function GoogleDriveConnectionForm(props:DriveProps&{onDone:(storageId?:string)=>void;serverIntent?:ServerPlanIntent}){return <GoogleDriveFlow {...props} mode="connection"/>}
 export function GoogleDriveRecoveryPanel(props:DriveProps){return <GoogleDriveFlow {...props} mode="recovery"/>}
 type DriveProps={connections:Connection[];scopes:readonly string[];onChanged:()=>void|Promise<void>}
 function supports(grant:Grant,purpose:Purpose){return grant.status==='active'&&(grant.purpose===purpose||grant.purpose==='account'&&grant.scopes?.includes('https://www.googleapis.com/auth/'+(purpose==='source'||purpose==='recovery'?'drive.readonly':'drive.file'))===true)}
-function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections:Connection[];scopes:readonly string[];onChanged:()=>void|Promise<void>;onDone?:()=>void;mode:'connection'|'recovery'}){
+function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode,serverIntent}:DriveProps&{onDone?:(storageId?:string)=>void;serverIntent?:ServerPlanIntent;mode:'connection'|'recovery'}){
  const canRead=scopes.includes('read'),canConfigure=scopes.includes('configure'),scopeKey=scopes.join(',')
  const [status,setStatus]=useState<DriveStatus|null>(null),[grants,setGrants]=useState<Grant[]>([]),[loading,setLoading]=useState(true),[busy,setBusy]=useState<string|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('')
- const [source,setSource]=useState(true),[storage,setStorage]=useState(false),[advanced,setAdvanced]=useState<''|'restore'|'recovery'>(''),[grantId,setGrantId]=useState(''),[name,setName]=useState(''),[folder,setFolder]=useState('')
+ const [source,setSource]=useState(!serverIntent),[storage,setStorage]=useState(!!serverIntent),[advanced,setAdvanced]=useState<''|'restore'|'recovery'>(''),[grantId,setGrantId]=useState(''),[name,setName]=useState(''),[folder,setFolder]=useState('')
  const [completed,setCompleted]=useState<Partial<Record<Purpose,string>>>({}),[saveUnknown,setSaveUnknown]=useState<{purpose:Purpose;body:Record<string,unknown>}|null>(null)
  const [storageId,setStorageId]=useState(''),[catalog,setCatalog]=useState<Catalog|null>(null),[catalogBusy,setCatalogBusy]=useState(false),[catalogError,setCatalogError]=useState(''),[trusted,setTrusted]=useState(false),[pageTokens,setPageTokens]=useState<Array<string|undefined>>([undefined]),[pendingImport,setPendingImport]=useState<ImportRequest|null>(null)
  const sequence=useRef(0),catalogSequence=useRef(0),writeLock=useRef(false),claim=useRef<{ticket:string;task:Promise<Grant>|null}|null>(null),saveKeys=useRef(new Map<string,string>()),onChangedRef=useRef(onChanged)
@@ -97,7 +98,10 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
  async function connect(reconnect?:Grant){
   if(disabled||writeLock.current)return;writeLock.current=true;setBusy('authorize');setError('');setNotice('')
   try{const body=reconnect?{purpose:reconnect.purpose,reconnectGrantId:reconnect.id}:{purpose:'account'}
-   const result=await api<{authorizationUrl:string;expiresAt:string}>('/google-drive/oauth/start',body);window.location.assign(authorizationUrl(result.authorizationUrl,status?.redirectUri??null))}
+   const result=await api<{authorizationUrl:string;expiresAt:string}>('/google-drive/oauth/start',body)
+   const url=authorizationUrl(result.authorizationUrl,status?.redirectUri??null)
+   rememberFolder(serverIntent)
+   window.location.assign(url)}
   catch(failure){setError(message(failure));setBusy(null)}finally{writeLock.current=false}
  }
  async function retrySave(){
@@ -105,7 +109,7 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
   try{
    const result=await api<{id:string}>('/connections',saveUnknown.body),done={...completed,[saveUnknown.purpose]:result.id}
    setCompleted(done);setSaveUnknown(null);changed()
-   if(roles.every(role=>done[role])){clearSavedDraft();setNotice('Google Drive connections saved.');onDone?.()}
+   if(roles.every(role=>done[role])){clearSavedDraft();setNotice('Google Drive connections saved.');onDone?.(done.storage)}
    else setNotice('Connection saved. Continue to finish the remaining selection.')
   }catch(failure){setError(message(failure));if(!uncertain(failure))setSaveUnknown(null)}
   finally{writeLock.current=false;setBusy(null)}
@@ -125,7 +129,7 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
     try{const result=await api<{id:string}>('/connections',request);done={...done,[purpose]:result.id};setCompleted(done);changed()}
     catch(failure){if(uncertain(failure))setSaveUnknown({purpose,body:request});throw failure}
    }
-   clearSavedDraft();setNotice('Google Drive connections saved. Create a backup plan to choose your source and storage.');onDone?.()
+   clearSavedDraft();setNotice('Google Drive connections saved. Create a backup plan to choose your source and storage.');onDone?.(done.storage)
   }catch(failure){setError(message(failure))}finally{writeLock.current=false;setBusy(null)}
  }
  async function browse(id:string,tokens:Array<string|undefined>=[undefined]){
@@ -143,6 +147,7 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
  }
  return <div className={`google-drive-panel google-drive-${mode}`} aria-busy={!!busy}>
   {error&&<p className="google-drive-error" role="alert">{error}</p>}{notice&&<p className="google-drive-notice" role="status"><CheckCircle2 size={16}/>{notice}{notice.startsWith('Snapshot imported.')&&<Link to="/$section" params={{section:'backups'}}>Open snapshots<ArrowUpRight size={13}/></Link>}</p>}
+  {serverIntent&&<p className="form-hint">Connect storage for <strong>{serverIntent.root}</strong>. You’ll review the server plan before anything runs.</p>}
   {!canRead?<p className="form-hint">Viewing Google Drive requires read permission.</p>:loading&&!status?<p className="form-hint" role="status">Loading Google Drive…</p>:status&&!status.configured?<div className="google-drive-setup"><ShieldCheck size={19}/><p>The installation owner needs to configure Google authorization. <a href="https://github.com/grootbro/steelkeep/blob/main/docs/google-drive.md" target="_blank" rel="noreferrer">Setup guide<ArrowUpRight size={12}/></a></p></div>:status&&!owner?<p className="form-hint">Sign in with the owner account to connect Google Drive or import an archive.</p>:status&&<>
    {!!linked.length&&<details className="google-drive-recovery google-drive-linked" open={linked.some(({grant})=>grant.status==='reconnect_required')||undefined}>
     <summary><RefreshCw size={15}/>{linked.some(({grant})=>grant.status==='reconnect_required')?'Google Drive needs attention':'Manage connected accounts'}</summary>
@@ -156,9 +161,9 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
    {mode==='connection'?<form className="operation-form google-drive-form" onSubmit={save}>
     <div className="google-drive-authorize"><div><strong>{selected?'Connected Google account':'Connect your Google account'}</strong><p>{selected?'One authorization can be reused for sources, backup storage and recovery.':'Approve read access to Drive and access to files Steelkeep creates, then choose your folders.'}</p></div><button type="button" className={selected?'secondary small':'primary small'} disabled={disabled||locked} onClick={()=>void connect()}>{busy==='authorize'?<LoaderCircle size={14} className="spin"/>:<ArrowUpRight size={14}/>} {selected?'Connect another account':'Connect with Google'}</button></div>
     {available.length>1&&<label>Google account<select aria-label="Google account" value={selected?.id??''} disabled={locked} onChange={event=>setGrantId(event.target.value)}>{available.map(grant=><option key={grant.id} value={grant.id}>{grant.accountLabel??'Connected Google account'} · {date(grant.claimedAt??grant.createdAt)} · {grant.id.slice(0,6)}</option>)}</select></label>}
-    <fieldset className="operation-fields" disabled={locked||!selected}><div className="form-section"><label>Connection name<input aria-label="Connection name" value={name} onChange={event=>setName(event.target.value)} required maxLength={80} placeholder="My Google Drive"/></label>
+    <fieldset className="operation-fields" disabled={locked}><div className="form-section"><label>Connection name<input disabled={!selected} aria-label="Connection name" value={name} onChange={event=>setName(event.target.value)} required maxLength={80} placeholder="My Google Drive"/></label>
     {!advanced&&<div className="google-drive-roles" role="group" aria-label="Google Drive roles"><label className="checkbox"><input type="checkbox" checked={source} onChange={event=>setSource(event.target.checked)}/><span><strong>Back up a folder</strong><small>Read files from a folder in My Drive.</small></span></label><label className="checkbox"><input type="checkbox" checked={storage} onChange={event=>setStorage(event.target.checked)}/><span><strong>Store backups in Drive</strong><small>Create a dedicated folder for new backup archives.</small></span></label></div>}
-    {needsFolder&&<label className="google-drive-folder">{advanced==='recovery'?'Archive folder':'Source folder'}<input aria-label={advanced==='recovery'?'Archive folder':'Source folder'} value={folder} onChange={event=>setFolder(event.target.value)} required maxLength={2048} placeholder="Paste a folder link or folder ID"/><span className="form-hint">Copy a folder link from My Drive. Shared drives are not supported.</span></label>}
+    {needsFolder&&<label className="google-drive-folder">{advanced==='recovery'?'Archive folder':'Source folder'}<input disabled={!selected} aria-label={advanced==='recovery'?'Archive folder':'Source folder'} value={folder} onChange={event=>setFolder(event.target.value)} required maxLength={2048} placeholder="Paste a folder link or folder ID"/><span className="form-hint">Copy a folder link from My Drive. Shared drives are not supported.</span></label>}
     {!advanced&&source&&<p className="form-hint">Docs, Sheets and Slides use portable Office exports. Sharing permissions, comments and revision history are not captured.</p>}
     {!advanced&&source&&storage&&<p className="form-hint">Creates two connections under the same Google account: your source folder and a separate new storage folder.</p>}
     {advanced==='restore'&&<p className="form-hint">Creates a new empty folder for reviewed file recovery. Original files are never overwritten.</p>}{advanced==='recovery'&&<p className="form-hint">Attach an existing Steelkeep archive folder with read-only access, including archives from an earlier installation.</p>}

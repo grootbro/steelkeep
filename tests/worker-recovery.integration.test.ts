@@ -4,6 +4,8 @@ import {sql,type Kysely} from 'kysely'
 import {config} from '../server/config'
 import {connectDb,type Schema} from '../server/db'
 import {reconcileQueuedDeliveries,refreshWorkerHeartbeat} from '../server/worker-recovery'
+import {finishUnwrittenRestore} from '../server/restore'
+import {AppError} from '../server/security'
 
 const target=new URL(config.databaseUrl())
 const local=process.env.STEELKEEP_ACCEPTANCE==='synthetic-local'&&target.port==='54371'&&target.pathname==='/steelkeep'&&target.username==='steelkeep'
@@ -24,6 +26,63 @@ async function withWorkerFixture(run:(connection:Kysely<Schema>)=>Promise<void>)
   })
  }finally{await db.destroy()}
 }
+
+test('a confirmed pre-write failure releases only its own hold and protects damaged bytes atomically',async()=>{
+ await withWorkerFixture(async connection=>{
+  await sql`ALTER TABLE runs ADD COLUMN type text DEFAULT 'restore', ADD COLUMN target_id uuid, ADD COLUMN artifact_id uuid`.execute(connection)
+  await sql`CREATE TEMP TABLE artifacts (id uuid PRIMARY KEY, availability text DEFAULT 'present', checked_at timestamptz, retention_locked boolean NOT NULL DEFAULT false, deletion_state text DEFAULT 'active')`.execute(connection)
+  await sql`CREATE TEMP TABLE audit_events (actor text, action text, subject_id uuid)`.execute(connection)
+  const epoch=randomUUID(),token=randomUUID(),id=randomUUID(),targetId=randomUUID(),artifactId=randomUUID()
+  await sql`INSERT INTO worker_state (singleton,epoch) VALUES (true,${epoch}::uuid)`.execute(connection)
+  await sql`INSERT INTO artifacts (id) VALUES (${artifactId}::uuid)`.execute(connection)
+  await sql`INSERT INTO runs (id,target_id,artifact_id,status,phase,attempt,execution_token) VALUES
+   (${id}::uuid,${targetId}::uuid,${artifactId}::uuid,'running','verifying',1,${token}::uuid)`.execute(connection)
+  await sql`INSERT INTO target_blocks (target_id,run_id) VALUES (${targetId}::uuid,${id}::uuid)`.execute(connection)
+  const mismatch=new AppError('CHECKSUM_MISMATCH','Synthetic integrity failure.')
+  const signal=new AbortController().signal
+  const finish=(claim:string,owner:string,error:unknown=mismatch,abort=signal)=>connection.transaction().execute(trx=>
+    finishUnwrittenRestore(trx,id,claim,owner,error,abort))
+  expect(await finish(token,randomUUID())).toBe(false)
+  expect(await finish(randomUUID(),epoch)).toBe(false)
+  expect(await finish(token,epoch,mismatch,AbortSignal.abort())).toBe(false)
+  expect(await finish(token,epoch,new Error('unknown failure'))).toBe(false)
+  expect(await finish(token,epoch,new AppError('NATIVE_OPERATION_UNCERTAIN','Keep the target.'))).toBe(false)
+  for(const phase of ['restoring','validating-data','unknown']){
+   await connection.updateTable('runs').set({phase}).where('id','=',id).execute()
+   expect(await finish(token,epoch)).toBe(false)
+  }
+  await connection.updateTable('runs').set({phase:'verifying',cancel_requested:true}).where('id','=',id).execute()
+  expect(await finish(token,epoch)).toBe(false)
+  await connection.updateTable('runs').set({cancel_requested:false}).where('id','=',id).execute()
+  await connection.insertInto('events').values({run_id:id,phase:'restoring',message:'Earlier write boundary'}).execute()
+  expect(await finish(token,epoch)).toBe(false)
+  await connection.deleteFrom('events').where('run_id','=',id).execute()
+  const snapshot=()=>connection.selectFrom('artifacts').select(['retention_locked','availability']).where('id','=',artifactId).executeTakeFirstOrThrow()
+  // A failed audit must roll back the release, run status and artifact pin together.
+  await sql`ALTER TABLE audit_events ADD CONSTRAINT synthetic_audit_failure CHECK (action <> 'restore.target.released.before_write')`.execute(connection)
+  await expect(finish(token,epoch)).rejects.toMatchObject({code:'23514'})
+  expect(await snapshot()).toEqual({retention_locked:false,availability:'present'})
+  expect(await connection.selectFrom('target_blocks').select('run_id').execute()).toEqual([{run_id:id}])
+  expect(await connection.selectFrom('audit_events').select('action').execute()).toEqual([])
+  await sql`ALTER TABLE audit_events DROP CONSTRAINT synthetic_audit_failure`.execute(connection)
+  expect(await finish(token,epoch)).toBe(true)
+  expect(await finish(token,epoch)).toBe(false)
+  expect(await snapshot()).toEqual({retention_locked:true,availability:'changed'})
+  expect(await connection.selectFrom('target_blocks').select('run_id').execute()).toEqual([])
+  expect(await connection.selectFrom('runs').select(['status','error_code']).where('id','=',id).executeTakeFirst()).toEqual({status:'failed',error_code:'CHECKSUM_MISMATCH'})
+  expect(await connection.selectFrom('audit_events').select(['action','subject_id']).orderBy('action').execute()).toEqual([
+   {action:'backup.integrity.locked',subject_id:artifactId},{action:'restore.target.released.before_write',subject_id:id}
+  ])
+  const next=randomUUID(),other=randomUUID()
+  await sql`INSERT INTO artifacts (id) VALUES (${other}::uuid)`.execute(connection)
+  await sql`INSERT INTO runs (id,target_id,artifact_id,status,phase,attempt,execution_token) VALUES
+   (${next}::uuid,${targetId}::uuid,${other}::uuid,'running','preflight',1,${token}::uuid)`.execute(connection)
+  await sql`INSERT INTO target_blocks (target_id,run_id) VALUES (${targetId}::uuid,${next}::uuid)`.execute(connection)
+  expect(await connection.transaction().execute(trx=>finishUnwrittenRestore(trx,next,token,epoch,new AppError('DISK_SPACE','Insufficient scratch.'),signal))).toBe(true)
+  expect(await connection.selectFrom('artifacts').select(['retention_locked','availability']).where('id','=',other).executeTakeFirst()).toEqual({retention_locked:false,availability:'present'})
+  expect(await connection.selectFrom('target_blocks').select('run_id').execute()).toEqual([])
+ })
+})
 
 test('worker fences stale epochs and quarantines an unrecorded restore without touching a live claim or reservation',async()=>{
  const epoch=randomUUID(),otherEpoch=randomUUID(),abandoned=randomUUID(),live=randomUUID(),completed=randomUUID()

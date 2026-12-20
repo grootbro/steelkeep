@@ -7,25 +7,30 @@ import {api,ApiError} from './state'
 import {planTime} from './plan-connections'
 
 const labels:Record<string,string>={
+  skipped:'Skipped',worker_offline:'Worker offline',folder_unavailable:'Folder unavailable',
   waiting:'No run recorded',skipped_missed:'Missed',skipped_overlap:'Skipped · overlap',
   skipped_source_blocked:'Source blocked',missing_due_time:'No next run',lease_expired:'Worker lease expired',
   scheduled_copy_unavailable:'Scheduled copy unavailable',copy_unknown:'Copy unconfirmed',copy_missing:'Copy missing',copy_changed:'Copy changed'
 }
 const label=(key:string)=>labels[key]??(key[0].toUpperCase()+key.slice(1).replaceAll('_',' '))
 
-export function ScheduleSummary({onSelect}:{onSelect:(id:string)=>void}){
-  const [offset,setOffset]=useState(0)
-  const page=useQuery({
+export function useSchedules(offset:number){
+  return useQuery({
     queryKey:['overview','schedules',offset],queryFn:()=>api<ScheduleHealth>('/dashboard/schedules?offset='+offset),
     placeholderData:keepPreviousData,refetchInterval:q=>q.state.error?false:30000,retry:false
   })
+}
+
+export function ScheduleSummary({onSelect}:{onSelect:(id:string)=>void}){
+  const [offset,setOffset]=useState(0)
+  const page=useSchedules(offset)
   const data=page.data
   if(page.error instanceof ApiError&&[401,403,404].includes(page.error.status))return null
   if(page.error)return <div className="dashboard-recovery-error" role="alert">Could not refresh schedules.<button className="secondary small" onClick={()=>void page.refetch()}>Retry</button></div>
   if(!data||!data.total)return null
   const {total,attention,pending,running,rows}=data
   const succeeded=total-attention-pending-running
-  return <details className="panel schedule-summary">
+  return <details id="schedule-detail" className="panel schedule-summary">
     <summary>
       {attention?<TriangleAlert className="schedule-warning" size={16}/>:<CalendarClock size={16}/>}
       <strong>{total} active {total===1?'schedule':'schedules'}</strong>

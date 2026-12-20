@@ -31,6 +31,11 @@ export const recoveryCatalogResponse=t.Object({
 })
 export type RecoveryCatalog=typeof recoveryCatalogResponse.static
 
+export const publishedFile=sql`j.status='succeeded' AND j.finished_at IS NOT NULL AND j.size>0
+   AND j.file_id ~ '^[A-Za-z0-9_-]{10,200}$' AND j.sha256 ~ '^[a-f0-9]{64}$'
+   AND ((j.part_count=0 AND j.format IS NULL AND j.manifest_sha256 IS NULL)
+    OR (j.part_count>0 AND j.format IS NOT NULL AND j.manifest_sha256 ~ '^[a-f0-9]{64}$'))`
+
 // Use the publication time for both kinds of archive. File jobs have no live
 // availability probe. Older single-upload jobs stored a Restic tar without a format.
 export async function recoveryCatalog(db:Kysely<Schema>,query:z.infer<typeof recoveryCatalogInput>={}):Promise<RecoveryCatalog>{
@@ -53,10 +58,7 @@ export async function recoveryCatalog(db:Kysely<Schema>,query:z.infer<typeof rec
    j.file_id,j.manifest_sha256,j.part_count
   FROM file_jobs j JOIN file_plans p ON p.id=j.plan_id JOIN file_workers w ON w.id=p.worker_id
    JOIN connections d ON d.id=p.storage_id
-  WHERE j.status='succeeded' AND j.finished_at IS NOT NULL AND j.size>0
-   AND j.file_id ~ '^[A-Za-z0-9_-]{10,200}$' AND j.sha256 ~ '^[a-f0-9]{64}$'
-   AND ((j.part_count=0 AND j.format IS NULL AND j.manifest_sha256 IS NULL)
-    OR (j.part_count>0 AND j.format IS NOT NULL AND j.manifest_sha256 ~ '^[a-f0-9]{64}$'))
+  WHERE ${publishedFile}
  ), filtered AS (
   SELECT * FROM copies WHERE true
    ${kind?sql`AND kind=${kind}`:sql``}

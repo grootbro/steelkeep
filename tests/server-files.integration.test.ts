@@ -6,7 +6,9 @@ import {connectDb,type Schema} from '../server/db'
 import {allScopes,tokenHash,type Principal} from '../server/auth'
 import {ServerFiles,workerRequest,scheduleFiles,maxFileUpload,maxPartBytes} from '../server/server-files'
 import {GoogleDriveClient} from '../server/google-drive/client'
-import {AppError} from '../server/security'
+import {AppError,seal} from '../server/security'
+import {NotificationServices} from '../server/notifications'
+import {processNotification} from '../server/notifications-worker'
 
 const target=new URL(config.databaseUrl())
 if(process.env.STEELKEEP_GOOGLE_DRIVE_ACCEPTANCE!=='synthetic-ci'||target.hostname!=='127.0.0.1'||target.port!=='5432'||target.pathname!=='/steelkeep_drive_ci'||target.username!=='steelkeep_drive_ci'||target.search||target.hash)throw new Error('File worker tests require the isolated loopback CI metadata fixture.')
@@ -103,6 +105,100 @@ test('file worker credentials, aliases, assignment leases and archive integrity 
  await expect(request('fail',{...lease,code:'DISK_SPACE'})).rejects.toMatchObject({code:'LEASE_LOST'})
  expect(await request('fail',{...active,code:'DISK_SPACE'})).toEqual({ok:true})
  expect(await inspect(next.id)).toMatchObject({status:'failed',error_code:'DISK_SPACE',lease_hash:null})
+}))
+
+test('a busy worker preserves its own queue until handoff, with a hard wait limit and no revival',()=>fixture(async db=>{
+ const {files,worker,input,poll,request,inspect}=await setup(db)
+ const roots=['uploads','media','exports','expired']
+ const other=await files.enroll(owner,'Worker B')
+ await poll(roots)
+ await poll(roots,other.token)
+ const enqueueRoot=async(root:string,workerId=worker.id)=>{
+  const plan=await files.create(owner,{...input,root,workerId})
+  return (await files.run(owner,plan.id,randomUUID())).id
+ }
+ const first=await enqueueRoot('uploads')
+ const result=await poll(roots)
+ if(!('job' in result)||!result.job)throw new Error('Missing first assignment')
+ expect(result.job.id).toBe(first)
+ const active={id:first,lease:result.job.lease}
+ const pending=await enqueueRoot('media'),bounded=await enqueueRoot('exports')
+ const expired=await enqueueRoot('expired'),unrelated=await enqueueRoot('media',other.id)
+ await sql`UPDATE file_jobs SET created_at=clock_timestamp()-interval '15 minutes',
+  expires_at=clock_timestamp()+interval '1 minute' WHERE status='queued'`.execute(db)
+ await sql`UPDATE file_jobs SET created_at=expires_at-interval '168 hours' WHERE id=${bounded}`.execute(db)
+ await sql`UPDATE file_jobs SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=${expired}`.execute(db)
+ await request('heartbeat',active)
+ const extended=await sql`SELECT id FROM file_jobs WHERE status='queued' AND expires_at>clock_timestamp()+interval '8 minutes'`.execute(db)
+ expect(extended.rows).toEqual([{id:pending}])
+ await sql`UPDATE file_jobs SET created_at=created_at-interval '2 minutes',expires_at=expires_at-interval '2 minutes'
+  WHERE id IN (${bounded},${unrelated})`.execute(db)
+ await scheduleFiles(db)
+ expect(await inspect(expired)).toMatchObject({status:'failed',error_code:'WORKER_TIMEOUT'})
+ expect(await inspect(unrelated)).toMatchObject({status:'failed',error_code:'WORKER_TIMEOUT'})
+ expect(await inspect(bounded)).toMatchObject({status:'failed',error_code:'QUEUE_TIMEOUT'})
+ expect(await poll(roots)).toEqual({job:null})
+ await request('fail',{...active,code:'DISK_SPACE'})
+ expect(await poll(roots)).toMatchObject({job:{id:pending,root:'media'}})
+}))
+
+test('server outcomes atomically enqueue one notification per matching channel and reach a local webhook',()=>fixture(async db=>{
+ // LIKE INCLUDING ALL copies the partial uniqueness index but not the trigger.
+ for(const table of ['notification_channels','notification_deliveries','notification_attempts','worker_state']){
+  await sql`CREATE TEMP TABLE ${sql.table(table)} (LIKE public.${sql.table(table)} INCLUDING ALL)`.execute(db)
+ }
+ await sql`CREATE TRIGGER steelkeep_file_notifications AFTER INSERT OR UPDATE OF status ON file_jobs
+  FOR EACH ROW EXECUTE FUNCTION steelkeep_queue_file_notifications()`.execute(db)
+ const received:Record<string,unknown>[]=[]
+ const sink=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(request){
+  received.push(await request.json() as Record<string,unknown>)
+  return Response.json({accepted:true})
+ }})
+ try{
+  const {files,worker,input,request,poll,claim}=await setup(db)
+  const epoch=randomUUID(),notifications=new NotificationServices(db)
+  await sql`INSERT INTO worker_state(singleton,epoch) VALUES(true,${epoch})`.execute(db)
+  for(const name of ['success','failure','disabled','deleted']){
+   await db.insertInto('notification_channels').values({id:randomUUID(),name,kind:'webhook',enabled:name!=='disabled',
+    events:{success:name!=='failure',failure:name!=='success'},config:{},secret:seal({url:'http://127.0.0.1:'+sink.port}),
+    deleted_at:name==='deleted'?new Date():null}).execute()
+  }
+  await poll()
+  const plan=await files.create(owner,{...input,name:'Uploads <@everyone>'})
+  const dueAt=new Date(Date.now()-120000)
+  await sql`UPDATE file_plans SET next_due=${dueAt} WHERE id=${plan.id}`.execute(db)
+  await sql`ALTER TABLE notification_deliveries ADD CONSTRAINT reject_test CHECK(false)`.execute(db)
+  await expect(scheduleFiles(db)).rejects.toMatchObject({code:'23514'})
+  expect((await files.list(owner)).jobs).toHaveLength(0)
+  await sql`ALTER TABLE notification_deliveries DROP CONSTRAINT reject_test`.execute(db)
+  await scheduleFiles(db)
+  const missed=(await notifications.deliveries())[0]
+  expect(missed).toMatchObject({event:'failure',runId:null,fileJob:{planId:plan.id,errorCode:'MISSED_SLOT'},
+   schedule:{planId:plan.id,dueAt:dueAt.toISOString(),outcome:'skipped_missed'}})
+  const queue=async()=>(await files.run(owner,plan.id,randomUUID())).id
+  const failed=await queue(),lease=await claim(failed)
+  await sql`UPDATE file_plans SET next_due=clock_timestamp()-interval '20 seconds' WHERE id=${plan.id}`.execute(db)
+  await scheduleFiles(db)
+  await request('fail',{...lease,code:'DISK_SPACE'})
+  const done=await queue()
+  await sql`UPDATE file_jobs SET status='succeeded',finished_at=clock_timestamp() WHERE id=${done}`.execute(db)
+  await sql`UPDATE file_jobs SET status='succeeded' WHERE id=${done}`.execute(db)
+  const revoked=await queue()
+  await files.revoke(owner,worker.id)
+  const all=await notifications.deliveries()
+  expect(all).toHaveLength(5)
+  expect(all.find(a=>a.fileJob?.id===done)).toMatchObject({event:'success',channelName:'success'})
+  expect(all.find(a=>a.fileJob?.id===revoked)).toMatchObject({event:'failure',fileJob:{errorCode:'WORKER_REVOKED'}})
+  expect(all.find(a=>a.fileJob?.id===failed)).toMatchObject({event:'failure',fileJob:{errorCode:'DISK_SPACE'}})
+  expect(all.filter(a=>a.channelName==='failure')).toHaveLength(4)
+  const signal=new AbortController().signal
+  for(const _ of all)expect(await processNotification(db,epoch,signal)).toBe(true)
+  expect(await processNotification(db,epoch,signal)).toBe(false)
+  expect(received.map(item=>item.status).sort()).toEqual(['failed','interrupted','skipped_missed','skipped_overlap','succeeded'])
+  expect(received.map(item=>item.fileJobId).sort()).toEqual(all.map(a=>a.fileJob?.id).sort())
+  expect(JSON.stringify(received)).not.toMatch(/@everyone|no-live-grant|synthetic-folder|skfw_/)
+  expect((await notifications.deliveries()).every(a=>a.status==='succeeded'&&a.attempt===1)).toBe(true)
+ }finally{sink.stop(true)}
 }))
 
 test('worker discovery reports bounded hints only for advertised folders and clears on opt-out or revoke',()=>fixture(async db=>{

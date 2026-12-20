@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="docs/assets/dashboard-dark.png"><img src="docs/assets/readme-poster.png" alt="Steelkeep — Back up. Verify. Recover. Dashboard with snapshot totals and 14 days of job activity."></a>
+<a href="docs/assets/dashboard-dark.png"><img src="docs/assets/readme-poster.png" alt="Steelkeep — Backups you can restore. Dashboard with recovery points and 14 days of job activity."></a>
 
 <p><strong>Eight database engines. Google Drive. Linux folders and disk images.</strong><br>
 Manage backups and test restores from one self-hosted dashboard.</p>

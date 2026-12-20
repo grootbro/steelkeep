@@ -9,10 +9,24 @@ Enable automatic delivery and failure alerts to hear about missed starts. The sc
 | Outcome | What to check |
 | --- | --- |
 | `skipped_missed` | The scheduler was over 60 seconds late. Check worker availability and database load. |
-| `skipped_overlap` | A queued, running or cancelling job already held the source. Check Jobs and stagger schedules. |
+| `skipped_overlap` | For databases and Drive, another job held the source. For Linux folders, the same plan was still active. Check Jobs or Servers and stagger schedules. |
 | `skipped_source_blocked` | Inspect the source lock and reconcile its owner before scheduling another backup. |
 
-No job is created for a skip. REST and MCP delivery history report `event: "failure"`, `runId: null` and a `schedule` object with `planId`, `dueAt` (UTC) and `outcome`. The delivery status tracks provider acknowledgement separately. Generic webhook bodies include `planId`, `dueAt` and the skip reason in `status`. Deduplicate attempts by `deliveryId`.
+REST and MCP delivery history report `event: "failure"`, `runId: null` and a `schedule` object with `planId`, `dueAt` (UTC) and `outcome`. Database and Drive skips create no run. Linux folder skips create a skipped server job. The delivery status tracks provider acknowledgement separately. Generic webhook bodies include `planId`, `dueAt` and the skip reason in `status`. Deduplicate attempts by `deliveryId`.
+
+## Linux folder and disk image jobs
+
+From schema 20, enabled channels receive server backup outcomes under their existing success and failure settings. The job and its notification are recorded together, once per channel. Failure includes skipped, failed and interrupted jobs. Revoking a worker interrupts its pending and active jobs. Older outcomes are not replayed.
+
+In **Configuration → Notifications**, open **Details** for the server job ID, plan ID and outcome. REST and MCP expose these in `fileJob` with `id`, `planId`, `status`, `dueAt` and `errorCode`. Manual jobs have a null due time. A generic webhook sends `operation: "server_backup"`, `fileJobId`, `planId`, `status`, `dueAt`, `errorCode` and `runId: null`.
+
+| Reason | What to check |
+| --- | --- |
+| `WORKER_TIMEOUT` | No assignment within ten minutes. Check the worker connection and advertised folders. A valid heartbeat from an active backup extends the wait for queued jobs on that worker. |
+| `QUEUE_TIMEOUT` | The queue reached its seven-day limit. Review job durations and redistribute work. |
+| `LEASE_EXPIRED` | An active job lost its lease. Check connectivity and inspect any partial uploads before starting again. |
+
+The self-hosted Compose file restarts the database, web and worker services unless explicitly stopped. Migration runs once. Monitor the installation worker heartbeat independently because automatic notification delivery also needs that worker.
 
 ## Permissions and delivery
 

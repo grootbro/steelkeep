@@ -10,7 +10,13 @@ module.exports = async function checkRecovery({page, theme, directory}) {
     await page.screenshot({path:directory+'/'+name+'-'+theme+'.png',animations:'disabled'})
   }
   await page.setViewportSize({width:1360,height:930})
-  await page.getByRole('link',{name:'Recovery Center',exact:true}).click()
+  await page.keyboard.press('Control+k')
+  const search=page.getByRole('combobox',{name:'Pages, connections and recent jobs'})
+  await search.fill('Billing database')
+  await page.getByRole('option',{name:/Billing database.*Connection/i}).first().waitFor()
+  await shot('quick-search')
+  await search.fill('Recovery Center')
+  await search.press('Enter')
   const images=page.locator('.rc-row').filter({hasText:'Application server'})
   await images.first().waitFor()
   await shot('catalog')
@@ -28,6 +34,9 @@ module.exports = async function checkRecovery({page, theme, directory}) {
   await page.getByLabel('Recovery type').selectOption('database')
   await page.getByLabel('Search recovery points').fill('Billing database')
   await page.locator('.rc-row').filter({hasText:'Billing database'}).first().click()
+  await dialog.getByRole('region',{name:'Recovery evidence'}).waitFor()
+  await dialog.getByRole('button',{name:'View backup job'}).waitFor()
+  await shot('database-recovery')
   await dialog.getByRole('button',{name:'Choose destination'}).click()
   await dialog.getByRole('combobox').selectOption({index:1})
   await page.keyboard.press('Escape')
@@ -48,4 +57,33 @@ module.exports = async function checkRecovery({page, theme, directory}) {
   await page.getByRole('button',{name:'Review plan for uploads'}).click()
   await dialog.locator('select').first().waitFor()
   assert.ok((await dialog.locator('select').evaluateAll(nodes=>nodes.map(node=>node.value))).includes('uploads'))
+  await page.keyboard.press('Escape')
+  if(theme!=='light')return
+  // Hide writable storage until the synthetic connection is explicitly saved.
+  let saved=false,storeId
+  const grant={id:'00000000-0000-4000-8000-000000000099',purpose:'account',status:'active',scopes:['https://www.googleapis.com/auth/drive.file','https://www.googleapis.com/auth/drive.readonly']}
+  await page.route('**/api/v1/overview',async route=>{
+    const response=await route.fetch(),json=await response.json()
+    storeId=json.connections.find(c=>c.kind==='google_drive_storage'&&!c.config.readOnly).id
+    if(!saved)json.connections=json.connections.filter(c=>c.kind!=='google_drive_storage')
+    await route.fulfill({response,json})
+  })
+  await page.route('**/api/v1/google-drive/status',route=>route.fulfill({json:{configured:true,ownerAccess:true}}))
+  await page.route('**/api/v1/google-drive/grants',route=>route.fulfill({json:[grant]}))
+  await page.route('**/api/v1/connections',route=>{
+    if(route.request().method()!=='POST')return route.continue()
+    assert.equal(route.request().postDataJSON().kind,'google_drive_storage')
+    saved=true
+    return route.fulfill({json:{id:storeId}})
+  })
+  await page.goto('/servers')
+  await page.locator('.sf-discovery summary').first().click()
+  await page.getByRole('button',{name:'Connect Drive'}).first().click()
+  assert.ok(await dialog.getByRole('checkbox',{name:/Store backups in Drive/}).isChecked())
+  assert.equal(await dialog.getByLabel('Source folder',{exact:true}).count(),0)
+  await dialog.getByLabel('Connection name',{exact:true}).fill('Server archives')
+  await dialog.getByRole('button',{name:'Add connection',exact:true}).click()
+  await page.getByRole('dialog',{name:'Create server plan'}).waitFor()
+  assert.equal(await dialog.getByLabel('Folder alias').inputValue(),'uploads')
+  assert.equal(await dialog.getByLabel('Google Drive storage').inputValue(),storeId)
 }

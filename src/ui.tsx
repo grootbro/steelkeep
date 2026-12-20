@@ -5,7 +5,7 @@ import type {Job} from './state'
 export const date=(value:string|null|undefined)=>value?new Date(value).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):'—'
 export const bytes=(value:string|number)=>{const n=Number(value);if(!Number.isFinite(n))return '—';if(n<1024)return `${n} B`;const exponent=Math.min(Math.floor(Math.log(n)/Math.log(1024)),4);return `${(n/1024**exponent).toFixed(1)} ${['B','KB','MB','GB','TB'][exponent]}`}
 export const active=(job:Job)=>['queued','running','cancelling'].includes(job.status)
-export const duration=(job:Job)=>{if(!job.started_at)return '—';const seconds=Math.max(0,Math.floor((new Date(job.finished_at??Date.now()).getTime()-new Date(job.started_at).getTime())/1000));return seconds<60?`${seconds}s`:`${Math.floor(seconds/60)}m ${seconds%60}s`}
+export const duration=(job:Pick<Job,'started_at'|'finished_at'>)=>{if(!job.started_at)return '—';const seconds=Math.max(0,Math.floor((new Date(job.finished_at??Date.now()).getTime()-new Date(job.started_at).getTime())/1000));return seconds<60?`${seconds}s`:`${Math.floor(seconds/60)}m ${seconds%60}s`}
 export function Badge({status}:{status:string}){return <span className={`badge ${status}`}><span aria-hidden="true"/>{status.replaceAll('_',' ')}</span>}
 export function ValidationDetails({value}:{value:Record<string,unknown>}){
   const status=value.status==='passed'&&value.passed===true?'passed':value.status==='failed'||value.passed===false?'failed':value.status==='running'?'running':'unknown'

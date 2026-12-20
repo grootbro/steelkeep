@@ -9,7 +9,7 @@ import {scheduleDue} from './scheduler'
 import {scheduleFiles} from './server-files'
 import {config} from './config'
 import {executeBackup,isRetryableBackupError} from './backup'
-import {executeRestore} from './restore'
+import {executeRestore,finishUnwrittenRestore} from './restore'
 import {AppError,safeFailure} from './security'
 import {evaluateRetention,processRetentionJob,recoverRetentionClaims} from './retention-worker'
 import {processNotification,recoverNotificationClaims} from './notifications-worker'
@@ -111,6 +111,8 @@ await boss.work<{runId:string}>('operations',{batchSize:1,localConcurrency:1,pol
       }catch(error){
         const failure=safeFailure(error)
         const status=await db.transaction().execute(async trx=>{
+          if(claimed.type==='restore'&&!closing&&!ownershipLost&&!heartbeatLost&&!userCancelled&&
+            await finishUnwrittenRestore(trx,id,token,epoch,error,controller.signal))return 'failed'
           const current=await trx.selectFrom('runs').selectAll().where('id','=',id).where('execution_token','=',token).forUpdate().executeTakeFirst()
           if(!current||!['running','cancelling'].includes(current.status))return current?.status
           const nativeUncertain=error instanceof AppError&&['NATIVE_OPERATION_UNCERTAIN','SOURCE_LOCK_UNCERTAIN'].includes(error.code)

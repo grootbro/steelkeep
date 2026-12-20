@@ -1,6 +1,7 @@
 name: steelkeep-selfhost
 services:
   database:
+    restart: unless-stopped
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: steelkeep
@@ -42,6 +43,7 @@ services:
     depends_on:
       database: {condition: service_healthy}
   web:
+    restart: unless-stopped
     image: steelkeep:local
     user: "${STEELKEEP_UID:-1000}:${STEELKEEP_GID:-1000}"
     environment: *application
@@ -50,6 +52,7 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
   worker:
+    restart: unless-stopped
     stop_grace_period: 2m
     build:
       context: .
