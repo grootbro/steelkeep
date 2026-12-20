@@ -21,6 +21,20 @@ module.exports = async function checkRecovery({page, theme, directory}) {
   await images.first().waitFor()
   await shot('catalog')
   assert.ok(await page.locator('.rc-filters').evaluate(el => el.getBoundingClientRect().height < 80), 'Desktop filters must fit in one row')
+  let checked=0
+  await page.route('**/api/v1/backups/*/check',async route=>{
+    assert.equal(route.request().method(),'POST')
+    checked++
+    await route.fulfill({json:{availability:checked===2?'missing':'present',stale:false}})
+  })
+  await page.getByRole('button',{name:'Check page',exact:true}).click()
+  const batch=page.getByRole('dialog',{name:'Check storage on this page'})
+  assert.equal(await batch.locator('li').count(),10)
+  await batch.getByRole('button',{name:'Check 10 snapshots'}).click()
+  await batch.getByText('10 of 10 checked · 9 present').waitFor()
+  assert.equal(checked,10)
+  await page.keyboard.press('Escape')
+  await page.unroute('**/api/v1/backups/*/check')
   await images.first().click()
   const dialog=page.getByRole('dialog')
   await dialog.getByText('Manifest SHA-256',{exact:false}).waitFor()

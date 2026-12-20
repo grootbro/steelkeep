@@ -17,6 +17,12 @@ archives. Check the worker tools required for your engine profile.
 - Generate a private five-minute owner setup link only when ready to use it. Do
   not put the link, installation key or credentials in logs, issues or documentation.
 
+## Process recovery
+
+The supplied Compose file uses `restart: unless-stopped` for the web service, metadata database and worker. Migration runs once. A deliberate stop stays in effect. Check the worker heartbeat independently of API readiness. Monitor it from outside this installation because the same worker delivers notifications.
+
+Migration 20 adds a nullable file job reference, a unique index and a trigger for new server backup events. Existing automatic channel rules apply after the migration. There is no historical replay. A confirmed read failure before any restore write can release its own reservation. A size or hash mismatch also locks the snapshot against retention. An interrupted or ambiguous write still requires operator review.
+
 ## Runtime profiles
 
 The eight adapters have different native tools, consistency requirements and

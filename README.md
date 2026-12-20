@@ -118,7 +118,9 @@ Try this with a small PostgreSQL database and a separate empty target on the sam
 
 ## Recovery Center
 
-Search by source, destination, UTC date, ID or SHA-256. Use **All copies of this source** to compare recovery points.
+Press **⌘K** or **Ctrl+K** to jump to a page, connection or recent job. In **Jobs** and **Snapshots**, save up to six filter sets per view in this browser. Search text stays out of saved filters.
+
+Search by source, destination, UTC date, ID or SHA-256. Use **All copies of this source** to compare recovery points. **Check page** checks storage metadata for the database and Drive snapshots on the current page. Folder and disk archives show their publication record separately.
 
 | Question | Where to look |
 | :--- | :--- |
@@ -129,7 +131,7 @@ Search by source, destination, UTC date, ID or SHA-256. Use **All copies of this
 
 If a restore stops after writes may have started, Steelkeep keeps the destination reserved. Inspect it before proceeding and use a fresh target for another attempt.
 
-**Missed runs** · Enable automatic delivery and failure alerts in **Configuration → Notifications**. [Notification channels](docs/notifications.md) include email, Telegram, Slack, Discord and webhooks.
+**Missed runs** · Server folder failures and skipped schedules share the same delivery history as database jobs. Enable automatic delivery and failure alerts in **Configuration → Notifications**. [Notification channels](docs/notifications.md) include email, Telegram, Slack, Discord and webhooks.
 
 **Retention** · Keep everything by default, or preview [retention policies](docs/retention.md) on supported S3-compatible storage. Steelkeep does not automatically prune Drive archives.
 
@@ -160,7 +162,7 @@ In **Connections → Add connection → Google Drive**, choose **Back up a folde
 
 ## Linux servers
 
-Enroll an outbound HTTPS worker in **Servers**. Run the folder worker with `--discover` to report visible database engines, container counts and approved folder categories. Review each suggestion before creating a connection or plan. A container count alone cannot identify the databases that need backups.
+Enroll an outbound HTTPS worker in **Servers**. Run the folder worker with `--discover` to report visible database engines, container counts and approved folder categories. If a suggested folder needs storage, **Connect Drive** starts in storage mode. After sign-in, review the selected worker and folder before saving the plan. A container count alone cannot identify the databases that need backups.
 
 - **Folders** · Schedule [encrypted Restic snapshots](docs/server-file-recovery.md) of uploads, media or completed exports. Use native database backups for live database files.
 - **Disks** · Prepare consistent, read-only snapshots first. Run a [one-time image job](docs/disk-images.md) with zstd and age. Test boot and application health on an isolated host after recovery.

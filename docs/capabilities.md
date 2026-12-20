@@ -18,6 +18,14 @@ applies to the recorded revision, provider, engine and environment. See the
 [acceptance ledger](acceptance.md), [engine profiles](engine-profiles.md) and
 [native recovery results](server-runtime.md) for exact coverage.
 
+## Reading the dashboard
+
+**Recovery points** counts active database and Drive snapshots plus published folder and disk archives. **Backup storage** sums their recorded sizes by destination. Both exclude pending deletions. The metadata check in Recovery Center does not prove the archive bytes are intact.
+
+**Needs attention** counts enabled schedules with a problem. **Restore tested** counts database and Drive sources with a successful restore of a retained snapshot. It excludes imported identities, designated restore targets and server archives. A successful validation followed by an interrupted job is shown separately.
+
+The activity chart includes server jobs. Uploads count as running, and skipped server jobs have a separate status. The 30-day success rate uses succeeded, failed and interrupted jobs. Queued, active, cancelled and skipped records do not enter that ratio. REST and MCP expose the latest 100 database and Drive jobs in `jobs` and the latest 100 server jobs in `serverJobs`. Dashboard merges them by start of record and shows the newest 100 before filtering.
+
 ## Backup and recovery workflows
 
 | Area | Implemented | Open work |

@@ -7,3 +7,12 @@
 .quick-search small{display:block;font-size:12px;color:var(--muted)}
 .quick-search [role=option] small{margin-top:3px}
 .app .page-header .actions>.quick-trigger{display:inline-flex}
+
+/* Allow two rows as the resizable sidebar narrows the work area. */
+.app .page-header{flex-wrap:wrap}
+.app .page-header>.actions{min-width:0;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
+@media(min-width:681px) and (max-width:1020px){
+ .app .page-header{gap:12px}
+ .app .page-header>.actions{gap:6px}
+ .app .page-header .refresh-state{display:none}
+}
