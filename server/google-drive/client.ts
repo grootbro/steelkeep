@@ -8,7 +8,7 @@ const fields='id,name,mimeType,parents,size,version,modifiedTime,trashed,driveId
 export type DriveFile={id:string;name:string;mimeType:string;parents:string[];version:string;trashed:boolean;size?:string;modifiedTime?:string;driveId?:string;sha256Checksum?:string;md5Checksum?:string;appProperties?:Record<string,string>;properties?:Record<string,string>;capabilities:{canDownload?:boolean;canAddChildren?:boolean}}
 export type DriveAccount={permissionId:string;emailAddress?:string;displayName?:string}
 export type DriveContent={body:AsyncIterable<Uint8Array>;size?:number;close():void}
-export type DriveClientOptions={getAccessToken:(signal:AbortSignal,forceRefresh?:boolean)=>Promise<string>;signal:AbortSignal;fetch?:typeof globalThis.fetch;maxFileBytes?:number}
+export type DriveClientOptions={getAccessToken:(signal:AbortSignal,forceRefresh?:boolean)=>Promise<string>;signal:AbortSignal;fetch?:typeof globalThis.fetch;maxFileBytes?:number;workerUploads?:boolean}
 type NewFile={id:string;parentId:string;name:string;appProperties?:Record<string,string>;properties?:Record<string,string>}
 const formats:Record<string,{mimeType:string;extension:string}>={
  'application/vnd.google-apps.document':{mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',extension:'.docx'},
@@ -95,10 +95,21 @@ export class GoogleDriveClient{
     throw new AppError('GOOGLE_DRIVE_WRITE_UNCERTAIN','Google Drive returned an unexpected upload redirect. Reconcile the existing identifier before continuing.',409)
    }
    if(response.ok||accept.includes(response.status))return response
+   const workerChunk=this.options.workerUploads&&resumableChunk&&method==='PUT'
    let rateLimited=response.status===429
-   if(read&&response.status===403){try{const data=object(await json(response)),error=object(data.error);rateLimited=Array.isArray(error.errors)&&error.errors.some(item=>{const reason=object(item).reason;return reason==='rateLimitExceeded'||reason==='userRateLimitExceeded'})}catch{/* Provider error bodies are never exposed. */}}
+   if((read||workerChunk)&&response.status===403){try{const data=object(await json(response)),error=object(data.error);rateLimited=Array.isArray(error.errors)&&error.errors.some(item=>{const reason=object(item).reason;return reason==='rateLimitExceeded'||reason==='userRateLimitExceeded'})}catch{/* Provider error bodies are never exposed. */}}
    const refresh=read&&response.status===401&&!forceRefresh,again=read&&attempt<2&&(refresh||rateLimited||response.status>=500)
    await response.body?.cancel().catch(()=>{})
+   if(workerChunk&&rateLimited){
+    const header=response.headers.get('retry-after')
+    const delay=header===null?0:/^\d+$/.test(header)?Number(header)*1000:Date.parse(header)-Date.now()
+    if(!Number.isFinite(delay)||delay>15000)throw requestFailure(response.status,true)
+    await pause(Math.max(delay,500*2**attempt),signal)
+    // An empty status probe can be repeated. Reconcile the offset before
+    // retrying a data PUT, even if Drive answered with a throttle error.
+    if(init.body===undefined&&attempt<2)continue
+    throw new AppError('GOOGLE_DRIVE_WRITE_UNCERTAIN','Google Drive rate limited this upload. Check the original session offset.',409)
+   }
    if(!again)throw requestFailure(response.status,!read)
    if(refresh)forceRefresh=true
    else{const retryAfter=response.headers.get('retry-after'),after=retryAfter===null?NaN:Number(retryAfter);await pause(Number.isFinite(after)&&after>=0?Math.min(2000,after*1000):250*2**attempt,signal)}

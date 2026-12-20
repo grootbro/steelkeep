@@ -6,7 +6,7 @@ import type {RetentionPolicy} from './retention-policy'
 import type {NotificationKind,NotificationConfig,NotificationEvents} from './notifications-config'
 
 type DateTime = ColumnType<Date, Date | string | undefined, Date | string>
-export const metadataSchemaVersion = 17
+export const metadataSchemaVersion = 18
 interface WorkerProbe {
   id:string;connection_id:string;revision:number;status:'queued'|'running'|'failed'|'available'
   requested_at:DateTime;expires_at:DateTime;started_at:DateTime|null;finished_at:DateTime|null

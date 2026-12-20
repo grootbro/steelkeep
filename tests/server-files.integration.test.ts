@@ -1,10 +1,12 @@
-import {test,expect} from 'bun:test'
-import {randomUUID} from 'node:crypto'
+import {test,expect,spyOn} from 'bun:test'
+import {createHash,randomUUID} from 'node:crypto'
 import {sql,type Kysely} from 'kysely'
 import {config} from '../server/config'
 import {connectDb,type Schema} from '../server/db'
 import {allScopes,tokenHash,type Principal} from '../server/auth'
-import {ServerFiles,workerRequest,scheduleFiles,maxFileUpload} from '../server/server-files'
+import {ServerFiles,workerRequest,scheduleFiles,maxFileUpload,maxPartBytes} from '../server/server-files'
+import {GoogleDriveClient} from '../server/google-drive/client'
+import {AppError} from '../server/security'
 
 const target=new URL(config.databaseUrl())
 if(process.env.STEELKEEP_GOOGLE_DRIVE_ACCEPTANCE!=='synthetic-ci'||target.hostname!=='127.0.0.1'||target.port!=='5432'||target.pathname!=='/steelkeep_drive_ci'||target.username!=='steelkeep_drive_ci'||target.search||target.hash)throw new Error('File worker tests require the isolated loopback CI metadata fixture.')
@@ -20,7 +22,7 @@ async function fixture(check:(db:Kysely<Schema>)=>Promise<void>){
  try{
   await db.connection().execute(async connection=>{
    // The partial unique index is part of overlap protection, so copy indexes too.
-   for(const table of ['connections','file_workers','file_plans','file_jobs']){
+   for(const table of ['connections','file_workers','file_plans','file_jobs','file_parts']){
     await sql`CREATE TEMP TABLE ${sql.table(table)} (LIKE public.${sql.table(table)} INCLUDING ALL)`.execute(connection)
    }
    await sql`CREATE TEMP TABLE audit_events (actor text,action text,subject_id uuid)`.execute(connection)
@@ -32,7 +34,7 @@ async function fixture(check:(db:Kysely<Schema>)=>Promise<void>){
 async function setup(db:Kysely<Schema>){
  const files=new ServerFiles(db),storageId=randomUUID()
  await db.insertInto('connections').values({id:storageId,kind:'google_drive_storage',name:'Synthetic archive',
-  check_status:'untested',checked_at:null,config:{readOnly:false},secret:'no-live-grant'}).execute()
+  check_status:'untested',checked_at:null,config:{readOnly:false,folderId:'synthetic-folder'},secret:'no-live-grant'}).execute()
  const worker=await files.enroll(owner,'Worker A')
  const input={name:'Uploads',root:'uploads',workerId:worker.id,storageId,...schedule}
  const request=(action:string,body:unknown,token=worker.token,headers:Record<string,string>={})=>workerRequest(db,
@@ -140,4 +142,77 @@ test('file scheduler deduplicates slots, records misses and overlaps, and fences
  await expect(files.update(owner,plan.id,{...schedule,enabled:true})).rejects.toMatchObject({code:'WORKER_UNAVAILABLE'})
  expect(await inspect(job.id)).toMatchObject({status:'interrupted',error_code:'WORKER_REVOKED',lease_hash:null})
  expect((await files.list(owner)).plans[0]).toMatchObject({id:plan.id,enabled:false,nextDue:null})
+}))
+
+const checksum=(value:string|Uint8Array)=>createHash('sha256').update(value).digest('hex')
+
+test('v2 publishes sequential verified parts once, fences image workers and authenticates the final manifest',()=>fixture(async db=>{
+ const {files,input,worker,request,inspect}=await setup(db)
+ const poll=()=>request('poll',{version:'2-image',roots:['uploads']})
+ await poll()
+ await expect(request('poll',{version:'2',roots:['uploads']})).rejects.toMatchObject({code:'INVALID_INPUT'})
+ await expect(files.create(owner,input)).rejects.toMatchObject({code:'INVALID_INPUT'})
+ const plan=await files.create(owner,{...input,cron:null})
+ await expect(files.update(owner,plan.id,{...schedule,enabled:true})).rejects.toMatchObject({code:'WORKER_UNAVAILABLE'})
+ const start=async()=>{
+  const job=await files.run(owner,plan.id,randomUUID())
+  const result=await poll()
+  if(!('job' in result)||!result.job)throw new Error('Missing image assignment')
+  expect(result.job).toMatchObject({id:job.id,maxBytes:5*1024**4,partBytes:128*1024**2})
+  return {id:job.id,lease:result.job.lease}
+ }
+ let active=await start()
+ const upload=(index:number|null,body:string,sha=checksum(body),length=body.length)=>workerRequest(db,new Request(endpoint,{
+  method:'POST',body:new TextEncoder().encode(body),headers:{
+   authorization:'Bearer '+worker.token,'content-type':'application/octet-stream','content-length':String(length),
+   'x-job-id':active.id,'x-job-lease':active.lease,'x-archive-sha256':sha,
+   ...(index===null?{}:{'x-part-index':String(index)})
+  }}),index===null?'upload':'part')
+ const data='abcdef'
+ const finish=()=>({...active,format:'disk-image',parts:2,size:data.length,sha256:checksum(data)})
+ const writes:{id:string;name:string;bytes:Uint8Array}[]=[]
+ const ids=spyOn(GoogleDriveClient.prototype,'generateIds').mockImplementation(async()=>[randomUUID()])
+ const store=spyOn(GoogleDriveClient.prototype,'uploadOrReconcileFile').mockImplementation(async input=>{
+  const {body,id,name,mimeType}=input
+  const bytes=body instanceof Uint8Array?body:new Uint8Array(await body.arrayBuffer())
+  writes.push({id,name,bytes})
+  return {id,name,mimeType,parents:[input.parentId],sha256Checksum:checksum(bytes),size:String(bytes.length),
+   version:'1',trashed:false,capabilities:{canDownload:true},appProperties:input.appProperties}
+ })
+ try{
+  await expect(upload(null,'abc')).rejects.toMatchObject({code:'INVALID_INPUT'})
+  await expect(upload(1,'abc')).rejects.toMatchObject({code:'INVALID_INPUT'})
+  await expect(upload(0,'abc',checksum('abc'),maxPartBytes+1)).rejects.toMatchObject({code:'INVALID_INPUT'})
+  expect(await upload(0,'abc')).toEqual({ok:true})
+  expect(await upload(0,'abc')).toEqual({ok:true})
+  await expect(upload(0,'zzz')).rejects.toMatchObject({code:'CHECKSUM_MISMATCH'})
+  await expect(upload(0,'zzz',checksum('abc'))).rejects.toMatchObject({code:'CHECKSUM_MISMATCH'})
+  expect(writes).toHaveLength(1)
+  await expect(request('complete',finish())).rejects.toMatchObject({code:'INVALID_INPUT'})
+  expect(await upload(1,'def')).toEqual({ok:true})
+  await expect(request('complete',{...finish(),format:'restic-tar'})).rejects.toMatchObject({code:'INVALID_INPUT'})
+  await expect(request('complete',{...finish(),size:5})).rejects.toMatchObject({code:'INVALID_INPUT'})
+  expect(await request('complete',finish())).toEqual({ok:true})
+  await expect(request('complete',finish())).rejects.toMatchObject({code:'LEASE_LOST'})
+  expect(writes).toHaveLength(3)
+  const manifest=writes[2]
+  expect(manifest.name).toBe('steelkeep-'+active.id+'.json')
+  expect(JSON.parse(new TextDecoder().decode(manifest.bytes))).toEqual({
+   version:1,jobId:active.id,format:'disk-image',size:6,sha256:checksum(data),
+   parts:[0,1].map(index=>({index,id:writes[index].id,name:'steelkeep-'+active.id+'-00000'+index+'.part',size:3,sha256:checksum(writes[index].bytes)}))
+  })
+  expect((await files.list(reader)).jobs[0]).toMatchObject({status:'succeeded',format:'disk-image',size:6,uploadedBytes:6,
+   partCount:2,fileId:manifest.id,sha256:checksum(data),manifestSha256:checksum(manifest.bytes)})
+  active=await start()
+  await upload(0,'abc')
+  await upload(1,'def')
+  await expect(request('complete',{...finish(),sha256:'0'.repeat(64)})).rejects.toMatchObject({code:'CHECKSUM_MISMATCH'})
+  expect(await inspect(active.id)).toMatchObject({status:'failed',file_id:null,error_code:'CHECKSUM_MISMATCH'})
+  active=await start()
+  store.mockImplementationOnce(async()=>{throw new AppError('GOOGLE_DRIVE_WRITE_UNCERTAIN','Unknown receipt.',409)})
+  await expect(upload(0,'abc')).rejects.toMatchObject({code:'GOOGLE_DRIVE_WRITE_UNCERTAIN'})
+  await expect(upload(0,'abc')).rejects.toMatchObject({code:'LEASE_LOST'})
+  expect(await inspect(active.id)).toMatchObject({status:'interrupted',error_code:'PUBLICATION_UNCONFIRMED'})
+  expect((await sql`SELECT file_id FROM file_parts WHERE job_id=${active.id} AND verified_at IS NULL`.execute(db)).rows).toHaveLength(1)
+ }finally{store.mockRestore();ids.mockRestore()}
 }))

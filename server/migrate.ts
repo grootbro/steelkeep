@@ -186,6 +186,21 @@ try {
       await sql`CREATE INDEX file_job_recent ON file_jobs(created_at DESC)`.execute(trx)
       await sql`INSERT INTO steelkeep_migrations(version) VALUES(17)`.execute(trx)
     }
+    if(!versions.has(18)){
+      await sql`ALTER TABLE file_jobs
+        ALTER COLUMN size TYPE bigint,
+        ADD COLUMN protocol smallint NOT NULL DEFAULT 1,
+        ADD COLUMN part_count integer NOT NULL DEFAULT 0 CHECK(part_count BETWEEN 0 AND 40960),
+        ADD COLUMN uploaded_bytes bigint NOT NULL DEFAULT 0,
+        ADD COLUMN format text CHECK(format IN ('restic-tar','disk-image')),
+        ADD COLUMN manifest_sha256 text`.execute(trx)
+      await sql`CREATE TABLE file_parts(
+        job_id uuid NOT NULL REFERENCES file_jobs(id),part_index integer NOT NULL CHECK(part_index BETWEEN 0 AND 40959),
+        file_id text NOT NULL UNIQUE,sha256 text NOT NULL,size integer NOT NULL CHECK(size BETWEEN 1 AND 134217728),
+        verified_at timestamptz,PRIMARY KEY(job_id,part_index)
+      )`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(18)`.execute(trx)
+    }
   })
   console.log('Steelkeep metadata schema ready')
 } finally { await db.destroy() }

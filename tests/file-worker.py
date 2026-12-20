@@ -32,6 +32,29 @@ def refuses(fn):
     raise AssertionError('Unsafe request accepted')
 
 
+with patch.object(worker.shutil, 'disk_usage') as usage:
+    usage.return_value.free = worker.RESERVE + worker.HEADROOM
+    output = io.BytesIO()
+    guard = worker.GuardedOutput(output, Path('/'))
+    guard.write(b'first')
+    usage.return_value.free = worker.RESERVE
+    guard.remaining = 0
+    refuses(lambda: guard.write(b'second'))
+    assert output.getvalue() == b'first'
+
+
+stop, lost = threading.Event(), threading.Event()
+with patch.object(stop, 'wait', side_effect=[False, False, True]) as waits:
+    with patch.object(worker, 'request', side_effect=[ConnectionError(), {'ok': True}]):
+        worker.heartbeat(worker.request, {}, stop, lost)
+    assert [call.args[0] for call in waits.call_args_list] == [25, 5, 25]
+    assert not lost.is_set()
+with patch.object(stop, 'wait', return_value=False):
+    with patch.object(worker, 'request', side_effect=worker.Failure('LEASE_LOST')):
+        worker.heartbeat(worker.request, {}, stop, lost)
+    assert lost.is_set()
+
+
 with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp).resolve()
     source = base / 'source'
@@ -54,14 +77,15 @@ with tempfile.TemporaryDirectory() as tmp:
     refuses(lambda: worker.settings(cfg))
     token.chmod(0o600)
 
-    job = dict(id=str(uuid4()), root='docs', lease=secrets.token_hex(32), maxBytes=worker.LIMIT)
+    job = dict(id=str(uuid4()), root='docs', lease=secrets.token_hex(32), maxBytes=worker.LIMIT,
+               partBytes=worker.PART_BYTES)
     calls = []
 
     def fake_request(origin, auth, action, body, headers):
         assert auth == token.read_text()
         calls.append(action)
         if action == 'poll':
-            assert body == {'version': '1', 'roots': ['docs']}
+            assert body == {'version': '2', 'roots': ['docs']}
             return {'job': job}
         if action == 'upload':
             assert headers['x-job-id'] == job['id'] and headers['x-job-lease'] == job['lease']
@@ -122,10 +146,95 @@ with tempfile.TemporaryDirectory() as tmp:
     (source / 'PG_VERSION').unlink()
     (source / 'hard').hardlink_to(file)
     refuses(check_source)
+    (source / 'hard').unlink()
     bad = io.BytesIO()
     with tarfile.open(fileobj=bad, mode='w') as tar:
         tar.addfile(tarfile.TarInfo('../escape'))
     bad.seek(0)
     refuses(lambda: worker.unpack(bad, scratch))
     assert not (base / 'escape').exists()
+
+    # A real encrypted bundle larger than the old cap. Keep memory bounded
+    # and compare restored bytes independently of the worker's checks.
+    archive = base / 'large.tar'
+    target = base / 'large-restored'
+    large = source / 'large.bin'
+    expected = hashlib.sha256()
+    with large.open('xb') as writer:
+        for _ in range(513):
+            block = secrets.token_bytes(1024**2)
+            writer.write(block)
+            expected.update(block)
+    job['id'] = str(uuid4())
+    posted = []
+    receipt = {}
+
+    def accept_part(origin, auth, action, body, headers):
+        assert auth == token.read_text()
+        if action == 'part':
+            assert headers['x-job-id'] == job['id'] and headers['x-job-lease'] == job['lease']
+            assert headers['x-part-index'] == str(len(posted))
+            assert not posted or posted[-1] == worker.PART_BYTES
+            assert 0 < len(body) == int(headers['Content-Length']) <= worker.PART_BYTES
+            assert hashlib.sha256(body).hexdigest() == headers['x-archive-sha256']
+            with archive.open('ab') as sink:
+                sink.write(body)
+            posted.append(len(body))
+        elif action == 'complete':
+            assert not receipt and body['id'] == job['id'] and body['lease'] == job['lease']
+            receipt.update(body)
+        else:
+            assert action in ('poll', 'heartbeat')
+            return fake_request(origin, auth, action, body, headers)
+        return {'ok': True}
+
+    with patch.object(worker, 'request', accept_part):
+        assert worker.poll(config) == 'uploaded'
+    assert receipt['parts'] == len(posted) >= 5 and receipt['format'] == 'restic-tar'
+    assert receipt['size'] == sum(posted) == archive.stat().st_size > 512 * 1024**2
+    with archive.open('rb') as encrypted:
+        assert worker.sha256(encrypted) == receipt['sha256']
+    restored = restore(receipt['sha256'])
+    assert restored.returncode == 0, restored.stderr
+    independent = hashlib.sha256()
+    with (target / large.name).open('rb') as recovered:
+        for block in iter(lambda: recovered.read(1024**2), b''):
+            independent.update(block)
+    assert independent.digest() == expected.digest()
+    assert not list(scratch.iterdir())
+
+    class ShortReader(io.BytesIO):
+        def read(self, n):
+            return super().read(min(2, n))
+
+    class BrokenReader(ShortReader):
+        def read(self, n):
+            block = super().read(n)
+            if not block:
+                raise worker.Failure('CAPTURE_FAILED')
+            return block
+
+    def parts(reader, send, limit=100):
+        return worker.publish_parts(send, {'id': job['id'], 'lease': job['lease']},
+                                    reader, threading.Event(), 5, limit, 'disk-image')
+
+    attempts = []
+
+    def lose_once(action, body, headers=None):
+        attempts.append((action, bytes(body), headers['x-part-index']) if headers else (action,))
+        if len(attempts) == 1:
+            raise TimeoutError()
+        return {'ok': True}
+
+    stream = b'1234567890'
+    result = parts(ShortReader(stream), lose_once)
+    assert result == {'size': len(stream), 'sha256': hashlib.sha256(stream).hexdigest(),
+                      'parts': 2, 'format': 'disk-image'}
+    assert attempts == [('part', b'12345', '0'), ('part', b'12345', '0'),
+                        ('part', b'67890', '1'), ('complete',)]
+    attempts.clear()
+    refuses(lambda: parts(BrokenReader(stream), lose_once))
+    refuses(lambda: parts(ShortReader(stream), lose_once, 8))
+    refuses(lambda: parts(ShortReader(b''), lose_once))
+    assert ('complete',) not in attempts
     print('Synthetic Restic round trip and file worker safety checks passed.')

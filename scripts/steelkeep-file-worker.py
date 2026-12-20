@@ -20,8 +20,10 @@ import time
 from urllib.parse import urlsplit
 from uuid import UUID
 
-LIMIT = 512 * 1024**2
+LIMIT = 5 * 1024**4
+PART_BYTES = 128 * 1024**2
 RESERVE = 8 * 1024**3
+HEADROOM = 64 * 1024**2
 MAX_ENTRIES = 20000
 HEX = r'[a-f0-9]{64}'
 ALIAS = r'[a-z][a-z0-9_-]{0,47}'
@@ -41,6 +43,24 @@ def require(condition, code='CAPTURE_FAILED'):
 
 def space(path, needed):
     require(shutil.disk_usage(path).free >= RESERVE + needed, 'DISK_SPACE')
+
+
+class GuardedOutput:
+    """Recheck the shared disk and lease during individual large files."""
+    def __init__(self, stream, folder, cancelled=None):
+        self.stream, self.folder, self.cancelled = stream, folder, cancelled
+        self.remaining = 0
+
+    def tell(self):
+        return self.stream.tell()
+
+    def write(self, data):
+        if self.remaining < len(data):
+            require(self.cancelled is None or not self.cancelled.is_set())
+            space(self.folder, HEADROOM)
+            self.remaining = 16 * 1024**2
+        self.remaining -= len(data)
+        return self.stream.write(data)
 
 
 def private(path):
@@ -103,7 +123,7 @@ def identity(info):
     return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
 
 
-def payload(root, output, cancelled):
+def payload(root, output, cancelled, work=None):
     """Build a bounded, private, unlinked input. Never let Restic walk the live tree."""
     count = files = 0
 
@@ -137,6 +157,8 @@ def payload(root, output, cancelled):
                         require(info.st_nlink == 1)
                         require(output.tell() + info.st_size + 16384 <= LIMIT, 'SIZE_LIMIT')
                         require(os.pread(fd, 16, 0) != b'SQLite format 3\0')
+                        if work is not None:
+                            space(work, info.st_size + HEADROOM)
                         member.size = info.st_size
                         with os.fdopen(fd, 'rb', closefd=False) as source:
                             archive.addfile(member, source)
@@ -144,7 +166,8 @@ def payload(root, output, cancelled):
                     require(identity(info) == identity(os.fstat(fd)), 'SOURCE_CHANGED')
         require(identity(before) == identity(os.fstat(parent)), 'SOURCE_CHANGED')
 
-    with contextlib.ExitStack() as stack, tarfile.open(fileobj=output, mode='w') as archive:
+    sink = GuardedOutput(output, work, cancelled) if work is not None else output
+    with contextlib.ExitStack() as stack, tarfile.open(fileobj=sink, mode='w') as archive:
         parent = None
         for part in root.parts:
             parent = stack.enter_context(opened(part, parent, directory=True))
@@ -155,31 +178,62 @@ def payload(root, output, cancelled):
     output.seek(0)
 
 
-def restic(work, password, *args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL):
+def restic(work, password, *args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+           cancelled=None):
     cmd = ['restic', '--no-cache', '--repo', str(work / 'repository'),
            '--password-file', str(password), *args]
-    subprocess.run(cmd, stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL,
-                   env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'TMPDIR': str(work),
-                        'HOME': str(work), 'GOMAXPROCS': '2'},
-                   cwd=work, check=True, timeout=900)
+    # A compressed input can expand considerably on restore. Bound the child
+    # by the actual free space and keep checking while other processes write.
+    space(work, HEADROOM)
+    previous = resource.getrlimit(resource.RLIMIT_FSIZE)
+    ceiling = min(LIMIT, shutil.disk_usage(work).free - RESERVE)
+    if previous[0] != resource.RLIM_INFINITY:
+        ceiling = min(ceiling, previous[0])
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (ceiling, previous[1]))
+        child = subprocess.Popen(cmd, stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL,
+                                 env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'TMPDIR': str(work),
+                                      'HOME': str(work), 'GOMAXPROCS': '2'}, cwd=work)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, previous)
+    deadline = time.monotonic() + 24 * 3600
+    try:
+        while True:
+            try:
+                require(child.wait(timeout=0.5) == 0)
+                break
+            except subprocess.TimeoutExpired:
+                require(time.monotonic() < deadline)
+                require(cancelled is None or not cancelled.is_set())
+                space(work, HEADROOM)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
 
 
 def capture(work, root, password, limit, cancelled):
-    space(work, LIMIT * 3)
+    space(work, HEADROOM)
     with tempfile.TemporaryFile(dir=work) as clear:
-        payload(root, clear, cancelled)
+        payload(root, clear, cancelled, work)
         require(not cancelled.is_set())
+        clear_size = os.fstat(clear.fileno()).st_size
+        space(work, clear_size + clear_size // 20 + HEADROOM)
         restic(work, password, 'init')
         restic(work, password, 'backup', '--host', 'steelkeep', '--stdin',
-               '--stdin-filename', 'files.tar', stdin=clear)
-        require(not cancelled.is_set())
-        with tempfile.TemporaryFile(dir=work) as check:
-            restic(work, password, 'dump', 'latest', 'files.tar', stdout=check)
-            require(sha256(check) == sha256(clear))
-    restic(work, password, 'check', '--read-data')
+               '--stdin-filename', 'files.tar', stdin=clear, cancelled=cancelled)
+        expected = sha256(clear)
+    require(not cancelled.is_set())
+    space(work, clear_size + HEADROOM)
+    with tempfile.TemporaryFile(dir=work) as check:
+        restic(work, password, 'dump', 'latest', 'files.tar', stdout=check, cancelled=cancelled)
+        require(sha256(check) == expected)
+    restic(work, password, 'check', '--read-data', cancelled=cancelled)
     archive = work / 'snapshot.tar'
-    with tarfile.open(archive, 'w') as tar:
-        tar.add(work / 'repository', arcname='repository')
+    space(work, sum(p.stat().st_size + 4096 for p in (work / 'repository').rglob('*')) + HEADROOM)
+    with archive.open('xb') as encrypted:
+        with tarfile.open(fileobj=GuardedOutput(encrypted, work, cancelled), mode='w') as tar:
+            tar.add(work / 'repository', arcname='repository')
     require(0 < archive.stat().st_size <= limit, 'SIZE_LIMIT')
     return archive
 
@@ -191,7 +245,8 @@ def unpack(stream, target, repository=False):
     with tarfile.open(fileobj=stream, mode='r:') as tar:
         for count, item in enumerate(tar, 1):
             parts = item.name.split('/')
-            require(count <= MAX_ENTRIES and 0 < len(parts) <= 48, 'SIZE_LIMIT')
+            require(count <= (500000 if repository else MAX_ENTRIES) and 0 < len(parts) <= 48,
+                    'SIZE_LIMIT')
             require(not any(p in ('', '.', '..') for p in parts))
             require(not repository or parts[0] == 'repository')
             path = target.joinpath(*parts)
@@ -202,11 +257,13 @@ def unpack(stream, target, repository=False):
             require(item.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not item.sparse)
             total += item.size
             require(0 <= item.size and total <= LIMIT, 'SIZE_LIMIT')
+            space(target, item.size + HEADROOM)
             with tar.extractfile(item) as source, path.open('x+b') as dest:
                 digest = hashlib.sha256()
+                sink = GuardedOutput(dest, target)
                 for block in iter(lambda: source.read(1024**2), b''):
                     digest.update(block)
-                    dest.write(block)
+                    sink.write(block)
                 require(dest.tell() == item.size and sha256(dest) == digest.hexdigest())
             files += 1
             if not repository:
@@ -226,20 +283,20 @@ def restore(args):
     require(args.target.name not in ('', '.', '..') and not os.path.lexists(args.target))
     password = args.password_file.resolve(strict=True)
     require(re.fullmatch(r'[!-~]{32,512}', private(password)))
-    space(args.target.parent, LIMIT)
+    space(args.target.parent, HEADROOM)
     with tempfile.TemporaryDirectory(dir=args.scratch) as tmp:
         work = Path(tmp).resolve()
-        space(work, LIMIT * 3)
         with args.archive.open('rb') as source:
             info = os.fstat(source.fileno())
             require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= LIMIT)
+            space(work, info.st_size + HEADROOM)
             require(sha256(source) == args.sha256)
             unpack(source, work, repository=True)
         restic(work, password, 'check', '--read-data')
         with tempfile.TemporaryFile(dir=work) as clear:
             restic(work, password, 'dump', 'latest', 'files.tar', stdout=clear)
             clear.seek(0)
-            space(args.target.parent, LIMIT)
+            space(args.target.parent, os.fstat(clear.fileno()).st_size + HEADROOM)
             args.target.mkdir(mode=0o700)
             count = unpack(clear, args.target)
             print(f'Verified {count} restored files.')
@@ -248,13 +305,15 @@ def restore(args):
 def request(origin, token, action, body, headers=None):
     payload = body if headers else json.dumps(body).encode('utf-8')
     connection = http.client.HTTPSConnection(origin.hostname, origin.port,
-                                             timeout=300 if headers else 12)
+                                             timeout=600 if headers or action == 'complete' else 12)
     try:
         connection.request('POST', '/api/v1/file-worker/' + action, body=payload,
                            headers={'Authorization': 'Bearer ' + token,
                                     **(headers or {'Content-Type': 'application/json'})})
         response = connection.getresponse()
-        if action == 'upload' and 400 <= response.status < 500:
+        if action in ('part', 'heartbeat') and response.status in (408, 429, 500, 502, 503, 504):
+            raise ConnectionError('Worker request temporarily unavailable')
+        if action in ('upload', 'part', 'complete') and 400 <= response.status < 500:
             raise Failure('UPLOAD_FAILED')
         require(200 <= response.status < 300)
         data = response.read(8193)
@@ -264,47 +323,113 @@ def request(origin, token, action, body, headers=None):
         connection.close()
 
 
+def upload_headers(claim, size, digest):
+    return {
+        'Content-Type': 'application/octet-stream', 'Content-Length': str(size),
+        'x-job-id': claim['id'], 'x-job-lease': claim['lease'],
+        'x-archive-sha256': digest,
+    }
+
+
+def publish_parts(send, claim, source, lost, part_bytes, limit, format):
+    """Publish a forward-only stream. A producer must raise on errors before EOF."""
+    require(type(part_bytes) is int and 0 < part_bytes <= PART_BYTES)
+    require(type(limit) is int and 0 < limit <= LIMIT)
+    require(format in ('restic-tar', 'disk-image'))
+    count = size = 0
+    digest = hashlib.sha256()
+    while True:
+        require(not lost.is_set())
+        # A pipe may return a short read without indicating EOF.
+        chunk = source.read(part_bytes)
+        require(isinstance(chunk, (bytes, bytearray)) and len(chunk) <= part_bytes)
+        if not chunk:
+            break
+        if len(chunk) < part_bytes:
+            chunk = bytearray(chunk)
+            while len(chunk) < part_bytes:
+                require(not lost.is_set())
+                block = source.read(min(1024**2, part_bytes - len(chunk)))
+                require(isinstance(block, (bytes, bytearray)) and len(block) <= part_bytes - len(chunk))
+                if not block:
+                    break
+                chunk.extend(block)
+        size += len(chunk)
+        require(size <= limit, 'SIZE_LIMIT')
+        digest.update(chunk)
+        headers = upload_headers(claim, len(chunk), hashlib.sha256(chunk).hexdigest())
+        headers['x-part-index'] = str(count)
+        for retry in range(6):
+            require(not lost.is_set())
+            try:
+                require(send('part', chunk, headers)['ok'] is True)
+                break
+            except (ConnectionError, TimeoutError, http.client.IncompleteRead, json.JSONDecodeError):
+                # Only identical indexed parts are idempotent. Never retry completion.
+                if retry == 5 or lost.wait(2 ** (retry + 1)):
+                    raise
+        count += 1
+        if len(chunk) < part_bytes:
+            break
+        del chunk
+    require(count > 0 and not lost.is_set())
+    report = {'size': size, 'sha256': digest.hexdigest(), 'parts': count, 'format': format}
+    require(send('complete', {**claim, **report})['ok'] is True)
+    return report
+
+
+def heartbeat(send, claim, stop, lost):
+    last_ok, delay = time.monotonic(), 25
+    while not stop.wait(delay):
+        try:
+            require(send('heartbeat', claim)['ok'] is True)
+            last_ok, delay = time.monotonic(), 25
+        except (ConnectionError, TimeoutError, http.client.IncompleteRead):
+            # Leave room for a final request before the 120-second lease expires.
+            if time.monotonic() - last_ok < 90:
+                delay = 5
+                continue
+            lost.set()
+            return
+        except Exception:
+            lost.set()
+            return
+
+
 def poll(config):
     origin, token, roots, password, scratch = config
 
     def send(action, body, headers=None):
         return request(origin, token, action, body, headers)
 
-    job = send('poll', {'version': '1', 'roots': list(roots)})['job']
+    job = send('poll', {'version': '2', 'roots': list(roots)})['job']
     if job is None:
         return 'idle'
     require(str(UUID(job['id'])) == job['id'] and re.fullmatch(HEX, job['lease']))
     claim = {'id': job['id'], 'lease': job['lease']}
     stop, lost = threading.Event(), threading.Event()
 
-    def heartbeat():
-        while not stop.wait(25):
-            try:
-                require(send('heartbeat', claim)['ok'] is True)
-            except Exception:
-                lost.set()
-                return
-
-    pulse = threading.Thread(target=heartbeat, daemon=True)
+    pulse = threading.Thread(target=heartbeat, args=(send, claim, stop, lost), daemon=True)
     pulse.start()
     uploading = False
     try:
         require(job['root'] in roots)
         limit = job['maxBytes']
         require(type(limit) is int and 0 < limit <= LIMIT)
+        part_bytes = job['partBytes']
+        require(type(part_bytes) is int and 0 < part_bytes <= PART_BYTES)
         with tempfile.TemporaryDirectory(dir=scratch) as tmp:
             archive = capture(Path(tmp), roots[job['root']], password, limit, lost)
             with archive.open('rb') as source:
-                digest = sha256(source)
+                size = os.fstat(source.fileno()).st_size
                 require(not lost.is_set())
                 uploading = True
-                reply = send('upload', source, {
-                    'Content-Type': 'application/octet-stream',
-                    'Content-Length': str(archive.stat().st_size),
-                    'x-job-id': claim['id'], 'x-job-lease': claim['lease'],
-                    'x-archive-sha256': digest,
-                })
-                require(reply['ok'] is True)
+                if size > part_bytes:
+                    publish_parts(send, claim, source, lost, part_bytes, limit, 'restic-tar')
+                else:
+                    headers = upload_headers(claim, size, sha256(source))
+                    require(not lost.is_set())
+                    require(send('upload', source, headers)['ok'] is True)
         return 'uploaded'
     except Exception as exc:
         code = str(exc) if isinstance(exc, Failure) else 'CAPTURE_FAILED'
@@ -333,8 +458,10 @@ def main():
     args = parser.parse_args()
     require(sys.platform == 'linux')
     os.umask(0o077)
-    # Also bounds Restic dump output when opening a compressed repository.
-    resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
+    # Respect a tighter administrator-supplied service limit.
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    if soft == resource.RLIM_INFINITY or soft > LIMIT:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, hard))
     if args.command == 'restore':
         return restore(args)
     config = settings(args.config)

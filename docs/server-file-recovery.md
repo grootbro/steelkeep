@@ -2,14 +2,15 @@
 
 An outbound Linux worker captures an approved folder, encrypts it locally with
 [Restic](https://restic.readthedocs.io/en/stable/040_backup.html), and sends one
-portable archive over HTTPS to Steelkeep for storage in Google Drive. Each run
-creates an independent full snapshot. The worker needs no inbound port, Google
+portable archive over HTTPS to Steelkeep for storage in Google Drive. Larger
+archives travel in 128 MiB parts with a JSON manifest. Each run creates an
+independent full snapshot. The worker needs no inbound port, Google
 credentials, owner token or metadata database access.
 
 Use this for bounded folders such as application uploads and static content.
 Use database plans for live database files. Keep separate records of the database
 snapshots, services, owners and mounts required to rebuild an application.
-Boot disks and whole-machine images require separate recovery procedures.
+For whole-machine recovery, use the [disk image worker](disk-images.md) with read-only snapshots.
 
 ## Enroll and start
 
@@ -63,15 +64,46 @@ Boot disks and whole-machine images require separate recovery procedures.
 6. Choose the reported folder alias and a writable Google Drive connection.
    Run a manual backup and prove recovery before enabling a schedule. The server
    receives aliases and encrypted bundles. The agent never accepts a filesystem
-   path, shell command, or upload destination from a job. A lost upload response
-   requires checking the job and destination before requesting another run.
+   path, shell command, or upload destination from a job. For a transient
+   transfer error, the worker retries an identical indexed part up to five
+   times while it holds the job lease. It never replays the final publication.
+   After a lost final response, check the job and destination before requesting
+   another run.
 
 ## Recover on another server
 
-Download the specific archive from the job's Drive link. Copy its SHA-256 from
-Steelkeep over a trusted channel. Use the matching recovery password and a private
-destination parent. The target must **not exist**, including as a symbolic link.
-Run offline as an unprivileged user:
+Save the job's SHA-256 separately from Drive over a trusted channel. For a
+multipart job, keep the manifest SHA-256 too. Keep the corresponding recovery
+password in a separate private location. Recovery works without a running
+Steelkeep installation.
+
+For a single archive, download the TAR from the job's Drive link as
+`/recovery/download/snapshot.tar` and proceed directly to restore.
+
+For a multipart archive, download the JSON manifest from the job's Drive
+link. Download all referenced `.part` files without renaming them into
+`/recovery/download/parts`. Reassemble using
+[steelkeep-assemble.py](../scripts/steelkeep-assemble.py) from the same release.
+Use the **archive** digest for `EXPECTED_SHA256` and the **manifest** digest for
+`MANIFEST_SHA256`. The command checks each part, the full archive and the file
+written to disk.
+
+```sh
+python3 /opt/steelkeep/steelkeep-assemble.py \
+  --manifest /recovery/download/job.json \
+  --manifest-sha256 "$MANIFEST_SHA256" \
+  --sha256 "$EXPECTED_SHA256" \
+  --parts /recovery/download/parts \
+  --output /recovery/download/snapshot.tar
+```
+
+Alternatively, with a configured rclone Drive remote, replace `--parts` and
+its argument with `--remote drive:backups --scratch /recovery/scratch` to
+fetch parts directly. Choose the exact folder holding the parts. Keep the
+manifest and every part until the retention period ends.
+
+Run restore offline as an unprivileged user. Choose a private destination
+parent. The target must **not exist**, including as a symbolic link.
 
 ```sh
 python3 /opt/steelkeep/steelkeep-file-worker.py restore \
@@ -94,11 +126,24 @@ against a separate recovered database before any cutover.
 - Use stable roots with trusted parent directories and no path symlinks. Up to
   32 aliases are allowed, each starting with a lowercase letter and containing
   only lowercase letters, digits, underscores or hyphens, up to 48 characters.
-- Both the input tar and encrypted bundle must fit in 512 MiB each. Limit each
-  folder to 20,000 entries and at most 48 nested path components. A reverse proxy
-  may impose a lower request size or timeout. Reserve 8 GiB plus 1.5 GiB of
-  free scratch space. Recovery also checks target space. Use encrypted scratch
-  storage since the worker processes unlinked temporary plaintext.
+- Upgrade the server first, then deploy the v2 worker. The server still handles
+  v1 single-file jobs. A v2 worker sends archives up to 128 MiB directly and
+  larger archives in up to 40,960 parts (5 TiB total). Both the input TAR and
+  the encrypted archive must fit within 5 TiB. The worker requires an available
+  lease and a valid job throughout transfer. Keep the reverse proxy request
+  limit at least 128 MiB and allow enough time for a part to reach Drive.
+- Route each job to the same API process and let active transfers finish before
+  deploying updates. If the running archive digest is unavailable, finalization
+  reads all verified parts back from Drive. That extra transfer can exceed the
+  timeout on large jobs. An incomplete upload can leave parts in Drive. Check
+  the job status and manifest before using or attempting to replace an archive.
+- Limit each folder to 20,000 entries and at most 48 nested path components.
+  Capture checks available space as the files and repository are written.
+  Reserve 8 GiB on each filesystem plus roughly 2.2 times the uncompressed
+  folder size on scratch, allowing extra room for TAR and repository metadata.
+  Recovery needs space for the assembled archive, unpacked repository,
+  uncompressed TAR and original files. Use encrypted scratch storage since the
+  worker processes unlinked temporary plaintext.
 - Files and empty directories retain ordinary permission bits and modification
   times to whole seconds. Ownership, ACLs, xattrs and special mode bits are
   omitted. Symlinks, devices, sockets, FIFOs, `.cache`, `.git`, `node_modules` and
@@ -119,8 +164,10 @@ On an isolated Linux stand with Restic installed:
 STEELKEEP_ACCEPTANCE=synthetic-restic python3 tests/file-worker.py
 ```
 
-The test exercises the worker's real Restic capture and offline restore with
-simulated HTTPS replies. It checks bytes, permissions, an incorrect password,
-an incorrect hash, refused paths and an existing target. The separate historical
+The test exercises real Restic capture and offline restore with simulated
+HTTPS replies, including a 513 MiB random file transferred across multiple
+requests. It checks bytes, permissions, short reads, lost responses, an
+incorrect password, an incorrect hash, refused paths and an existing target.
+The separate historical
 `scripts/restic-restore-proof.sh` exercises plain Restic, which has different
 symbolic link behavior.

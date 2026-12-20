@@ -27,10 +27,10 @@ export function storageClient(c:StorageConfig,s:S3Secret,maxAttempts:1|2=2){
  allowedHost(new URL(c.endpoint).hostname)
  return new S3Client({endpoint:c.endpoint,region:c.region,forcePathStyle:true,credentials:{accessKeyId:s.accessKey,secretAccessKey:s.secretKey},maxAttempts})
 }
-export function driveClient(db:Kysely<Schema>,row:StoredConnection,signal:AbortSignal){
+export function driveClient(db:Kysely<Schema>,row:StoredConnection,signal:AbortSignal,workerUploads=false){
  const purpose=row.kind==='google_drive_storage'?(row.config.grantPurpose==='recovery'?'recovery':'storage'):row.config.restoreTarget===true?'restore':'source'
  const oauth=new GoogleDriveOAuth(db),grantId=String(row.config.grantId??'')
- return new GoogleDriveClient({signal,getAccessToken:async(requestSignal,forceRefresh)=>{
+ return new GoogleDriveClient({signal,workerUploads,getAccessToken:async(requestSignal,forceRefresh)=>{
   const grant=await oauth.grant(grantId,purpose)
   if(grant.revision!==row.config.grantRevision)throw new AppError('DRIVE_RECONNECT_REQUIRED','This Google connection was reconnected. Review its identity before using it.',409)
   return oauth.accessToken(grantId,purpose,requestSignal,forceRefresh)

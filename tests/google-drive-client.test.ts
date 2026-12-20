@@ -217,3 +217,25 @@ test('interrupted archive uploads continue from the original session’s acknowl
   expect(ranges).toEqual([`bytes 0-${chunk-1}/${total}`,`bytes */${total}`,...remaining]);expect(sessions).toBe(1)
  }
 })
+
+test('file workers probe the same resumable session before continuing a throttled PUT',async()=>{
+ const location='https://www.googleapis.com/upload/drive/v3/files?upload_id=synthetic-worker'
+ const ranges:string[]=[]
+ let sessions=0
+ const upload={id,parentId,name:'sample.txt',mimeType:'text/plain',body:new Blob(['abc'])}
+ const drive=client(async(url,init)=>{
+  if(init?.method==='POST'){sessions++;return new Response(null,{headers:{location}})}
+  expect(String(url)).toBe(location)
+  ranges.push(new Headers(init?.headers).get('content-range')!)
+  if(ranges.length===1)return new Response(null,{status:429,headers:{'retry-after':'0'}})
+  if(ranges.length===2)return json({error:{errors:[{reason:'userRateLimitExceeded'}]}},403)
+  if(ranges.length===3)return new Response(null,{status:308,headers:{range:'bytes=0-1'}})
+  return json(fixture())
+ },{workerUploads:true})
+ expect(await drive.uploadOrReconcileFile(upload)).toEqual(fixture())
+ expect(ranges).toEqual(['bytes 0-2/3','bytes */3','bytes */3','bytes 2-2/3'])
+ expect(sessions).toBe(1)
+ const denied=client(async(_,init)=>init?.method==='POST'?new Response(null,{headers:{location}})
+  :json({error:{errors:[{reason:'insufficientPermissions'}]}},403),{workerUploads:true})
+ await expect(denied.uploadOrReconcileFile(upload)).rejects.toMatchObject({code:'GOOGLE_DRIVE_ACCESS_DENIED'})
+})

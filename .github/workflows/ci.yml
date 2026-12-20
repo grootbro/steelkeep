@@ -57,7 +57,9 @@ jobs:
       - name: Encrypted file worker backup and isolated restore
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends restic
+          sudo apt-get install -y --no-install-recommends restic age zstd
+          STEELKEEP_ACCEPTANCE=synthetic-restic python3 tests/disk-image.py
+          STEELKEEP_ACCEPTANCE=synthetic-restic python3 tests/assemble.py
           STEELKEEP_ACCEPTANCE=synthetic-restic python3 tests/file-worker.py
 
   google-drive:
