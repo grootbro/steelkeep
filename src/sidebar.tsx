@@ -1,11 +1,11 @@
 import {useEffect,useRef,useState,type CSSProperties,type ReactNode} from 'react'
 import {Link} from '@tanstack/react-router'
-import {Activity,Archive,Clock,Database,ExternalLink,Home,KeyRound,LogOut,PanelLeftClose,PanelLeftOpen,Server,Settings,Terminal,X} from 'lucide-react'
+import {Activity,Archive,Clock,Database,ExternalLink,Home,KeyRound,LogOut,PanelLeftClose,PanelLeftOpen,RotateCcw,Server,Settings,Terminal,X} from 'lucide-react'
 import {Brand,BrandMark} from './brand'
 import type {OwnerUser} from './auth-ui'
 import './sidebar.css'
 
-const navigation=[['overview','Dashboard',Home],['connections','Connections',Database],['servers','Servers',Server],['plans','Backup plans',Clock],['backups','Snapshots',Archive],['jobs','Jobs',Activity],['settings','Configuration',Settings]] as const
+const navigation=[['overview','Dashboard',Home],['connections','Connections',Database],['servers','Servers',Server],['plans','Backup plans',Clock],['backups','Snapshots',Archive],['recovery','Recovery Center',RotateCcw],['jobs','Jobs',Activity],['settings','Configuration',Settings]] as const
 const preferenceKey='steelkeep-sidebar'
 const minimumWidth=220,maximumWidth=340
 const bounded=(value:number)=>Math.min(maximumWidth,Math.max(minimumWidth,Math.round(value)))

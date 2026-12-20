@@ -20,6 +20,18 @@
 | **Restore with a review** | Choose a separate empty target and review its identity before writing. Inspect the result of the checksum and restored-data validation. |
 | **Keep and automate** | Set days-based or GFS retention, protect snapshots with locks, and grant scripts and AI agents scoped access through REST, OpenAPI or native MCP. |
 
+## Recovery Center
+
+Open **Recovery Center** to search retained database snapshots, Drive exports,
+encrypted folders and disk images by source, destination, UTC day or digest.
+Check object metadata and review an empty target before restoring a snapshot.
+For Linux archives, [download an offline kit](docs/recovery-center.md) containing
+the matching tools and hashes. Store the archive and decryption key separately.
+
+In **Servers**, an enrolled Linux folder worker can [report local database
+engines, container counts and folder categories](docs/server-file-recovery.md)
+with `--discover`. Review each suggestion before adding a connection or plan.
+
 ## Project status
 
 > [!IMPORTANT]

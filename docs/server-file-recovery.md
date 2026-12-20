@@ -70,6 +70,50 @@ For whole-machine recovery, use the [disk image worker](disk-images.md) with rea
    After a lost final response, check the job and destination before requesting
    another run.
 
+## Discover local services and folders
+
+Upgrade the server to metadata schema 19 and copy the matching Linux folder
+worker before opting in. Add `--discover` to its normal start command and
+restart that worker. Older servers reject polls carrying discovery data.
+
+```sh
+python3 /opt/steelkeep/steelkeep-file-worker.py run --config /etc/steelkeep-worker/worker.json --discover
+```
+
+Open **Servers → Discovery** for that worker. Review a suggested connection
+or folder plan before saving it. The worker cannot create plans, obtain
+database credentials or start backups from hints. Confirm the database
+location from the perspective of the Steelkeep database worker.
+
+Each idle poll checks up to 2,048 visible Linux processes using only
+`comm` and `cgroup`, plus up to 256 immediate entries per approved root.
+It skips symlinks, never opens application files for discovery and requires
+no Docker socket, inbound access, port scans or extra privileges. Compose
+filenames, configuration names and upload folders help classify aliases.
+The count of distinct visible container groups is a lower bound. Process
+names and SQLite filename extensions can suggest an engine without proving
+that a database is running. Hidden services, nested data and nonstandard
+names can be missed. **Partial** indicates a known read failure or scan limit.
+
+The report contains engine types, a container count, known categories for
+existing aliases and the partial flag. Readers can view the latest report
+and server timestamp via `GET /api/v1/server-files` or MCP `list_server_files`.
+A job heartbeat does not refresh discovery. Remove `--discover` and restart
+the worker to clear the report at its next poll. Revoking a worker also
+clears its report.
+
+For safety, these top-level markers flag a folder as possible database data:
+
+- Regular files named `PG_VERSION`, `ibdata1`, `aria_log_control`, `WiredTiger`,
+  `dump.rdb`, `appendonly.aof` or `master.mdf`.
+- Directories named `pg_wal` or `appendonlydir`.
+
+Names are matched case-insensitively. A flagged alias cannot be selected for
+a new folder plan. A previously queued backup for that alias fails with
+`DATABASE_FOLDER` at assignment, without starting capture or changing the
+schedule. Use a database connection and choose a separate file root.
+The normal archive checks still apply independently of discovery.
+
 ## Recover on another server
 
 Save the job's SHA-256 separately from Drive over a trusted channel. For a

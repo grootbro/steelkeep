@@ -396,13 +396,106 @@ def heartbeat(send, claim, stop, lost):
             return
 
 
-def poll(config):
+PROCESSES = {
+    b'postgres': 'postgres', b'postmaster': 'postgres', b'mysqld': 'mysql',
+    b'mariadbd': 'mariadb', b'mongod': 'mongodb', b'redis-server': 'redis',
+    b'clickhouse': 'clickhouse', b'clickhouse-serv': 'clickhouse', b'sqlservr': 'mssql',
+}
+CONTAINER = re.compile(rb'/(?:docker/|docker-|cri-containerd-|crio-|libpod-)([0-9a-f]{64})(?:\.scope)?(?:/|\s|$)')
+DATA_MARKERS = {
+    'pg_version': 'postgres',
+    'ibdata1': 'mysql', 'aria_log_control': 'mariadb', 'wiredtiger': 'mongodb',
+    'dump.rdb': 'redis', 'appendonly.aof': 'redis', 'master.mdf': 'mssql',
+}
+DATA_DIRECTORIES = {'pg_wal': 'postgres', 'appendonlydir': 'redis'}
+
+
+def discover(roots, proc=Path('/proc')):
+    """Return bounded local hints. Never collect arguments, environment or file contents."""
+    engines, containers, folders = set(), set(), []
+    partial = False
+    try:
+        with os.scandir(proc) as entries:
+            seen = 0
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                if seen >= 2048:
+                    partial = True
+                    break
+                seen += 1
+                try:
+                    with opened(entry.path, directory=True) as pid:
+                        with opened('comm', pid) as fd:
+                            engine = PROCESSES.get(os.read(fd, 64).strip())
+                            if engine:
+                                engines.add(engine)
+                        with opened('cgroup', pid) as fd:
+                            group = os.read(fd, 4097)
+                            partial |= len(group) > 4096
+                            match = CONTAINER.search(group)
+                            if match:
+                                containers.add(match[1])
+                except (FileNotFoundError, ProcessLookupError):
+                    continue  # Process exited between enumeration and read.
+                except OSError:
+                    partial = True
+    except OSError:
+        partial = True
+
+    for alias, root in roots.items():
+        kinds = set()
+
+        def classify_folder(name):
+            if name in {'uploads', 'media', 'attachments'}:
+                kinds.add('uploads')
+            if name in {'config', 'configs', 'configuration'}:
+                kinds.add('config')
+
+        try:
+            with opened(root, directory=True) as directory, os.scandir(directory) as entries:
+                classify_folder(root.name.lower())
+                for index, entry in enumerate(entries):
+                    if index >= 256:
+                        partial = True
+                        break
+                    name = entry.name.lower()
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        classify_folder(name)
+                        engine = DATA_DIRECTORIES.get(name)
+                    elif entry.is_file(follow_symlinks=False):
+                        engine = DATA_MARKERS.get(name)
+                        if name in {'compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'}:
+                            kinds.add('compose')
+                        if name in {'.env', 'config.json', 'config.yaml', 'config.yml', 'config.toml'}:
+                            kinds.add('config')
+                        if name.endswith(('.sqlite', '.sqlite3')):
+                            # Suffixes are hints only. Capture independently checks SQLite headers.
+                            engines.add('sqlite')
+                    else:
+                        continue
+                    if engine:
+                        engines.add(engine)
+                        kinds.add('database')
+        except OSError:
+            partial = True
+        if kinds:
+            folders.append({'root': alias, 'kinds': sorted(kinds)})
+    return {'engines': sorted(engines), 'containers': len(containers), 'folders': folders, 'partial': partial}
+
+
+def poll(config, discovery=False):
     origin, token, roots, password, scratch = config
 
     def send(action, body, headers=None):
         return request(origin, token, action, body, headers)
 
-    job = send('poll', {'version': '2', 'roots': list(roots)})['job']
+    body = {'version': '2', 'roots': list(roots)}
+    if discovery:
+        body['discovery'] = discover(roots)
+    job = send('poll', body)['job']
     if job is None:
         return 'idle'
     require(str(UUID(job['id'])) == job['id'] and re.fullmatch(HEX, job['lease']))
@@ -450,6 +543,8 @@ def main():
     run = commands.add_parser('run')
     run.add_argument('--config', type=Path, required=True)
     run.add_argument('--once', action='store_true')
+    run.add_argument('--discover', action='store_true',
+                     help='Report engine hints, container count and approved folder categories on poll')
     recover = commands.add_parser('restore')
     for flag in ('archive', 'password-file', 'target'):
         recover.add_argument('--' + flag, type=Path, required=True)
@@ -467,7 +562,7 @@ def main():
     config = settings(args.config)
     while True:
         try:
-            status = poll(config)
+            status = poll(config, args.discover)
             if args.once or status != 'idle':
                 print(status, flush=True)
             if args.once:

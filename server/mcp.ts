@@ -10,6 +10,7 @@ import {PlanHistoryServices,planHistoryInput,planEngineKinds} from './plan-histo
 import {deletionReviewInput,deletionRequestInput} from './artifact-deletions'
 import {workerStatus} from './readiness'
 import {ServerFiles,filePlanInput,fileScheduleInput} from './server-files'
+import {recoveryCatalog,recoveryCatalogInput} from './recovery-catalog'
 import {scheduleHealth} from './schedule-health'
 import {dashboardRecovery} from './dashboard-recovery'
 import {dashboardRecoveryPageSize} from '../shared/dashboard-recovery'
@@ -54,7 +55,7 @@ export function mcpHandler(services:Services,principal:Principal){
   const read={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}
   const command={readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true}
   const files=new ServerFiles(services.db)
-  server.registerTool('list_server_files',{description:'Read enrolled file workers, folder plans and the last 100 file jobs. No execution credentials.',inputSchema:z.strictObject({}),annotations:read},
+  server.registerTool('list_server_files',{description:'Read enrolled file workers, optional discovery reports, folder plans and the last 100 file jobs. No execution credentials.',inputSchema:z.strictObject({}),annotations:read},
    async()=>call('read',()=>files.list(principal)))
   server.registerTool('create_file_plan',{description:'Assign an advertised root alias to writable Drive storage. Set cron to null for manual runs.',inputSchema:filePlanInput,annotations:{...command,idempotentHint:false}},
    async input=>call('configure',()=>files.create(principal,input)))
@@ -64,7 +65,7 @@ export function mcpHandler(services:Services,principal:Principal){
    async input=>call('backup:run',()=>files.run(principal,input.id,input.idempotencyKey)))
   const googleAccount=z.object({id,purpose:z.enum(['account','source','storage','restore','recovery']),scopes:z.array(z.string()),revision:z.number().int().min(1),status:z.enum(['active','reconnect_required']),createdAt:z.iso.datetime(),claimedAt:timestamp,revokedAt:timestamp})
   server.registerTool('list_google_drive_accounts',{outputSchema:wrapped(z.array(googleAccount)),description:'List safe connected Google Drive authorizations that configure-scoped clients may reuse for folder/source/storage profiles. Owner performs Google consent separately. No OAuth tokens, owner identity or recovery keys are returned.',inputSchema:z.object({}),annotations:read},async()=>call('configure',()=>services.googleDriveAccounts(principal)))
-  server.registerTool('get_capabilities',{outputSchema:outputs.get_capabilities,description:'Read implemented operations and token permissions. Support remains subject to runtime acceptance.',inputSchema:z.object({}),annotations:read},async()=>call('read',()=>({engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles,operations:['list','configure','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_worker_probe','request_worker_probe','server_files','get_recovery_evidence'],scopes:principal.scopes,restoreTarget:'precreated-empty',verification:'Backup creation, integrity and restore validation are separate results.'})))
+  server.registerTool('get_capabilities',{outputSchema:outputs.get_capabilities,description:'Read implemented operations and token permissions. Support remains subject to runtime acceptance.',inputSchema:z.object({}),annotations:read},async()=>call('read',()=>({engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles,operations:['list','configure','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_worker_probe','request_worker_probe','server_files','get_recovery_evidence','get_schedule_health','list_recovery_points','server_discovery','google_drive','google_drive_recovery'],scopes:principal.scopes,restoreTarget:'precreated-empty',verification:'Backup creation, integrity and restore validation are separate results.'})))
   const publicNotificationConfig=z.record(z.string(),z.union([z.string(),z.number(),z.boolean(),z.array(z.string())])),notificationSecrets=z.record(z.string(),z.string().max(2048)).describe('Write-only credentials. Omit or leave blank to retain saved values. Never log or echo.').meta({'x-sensitive':true})
   const notificationEvents=z.strictObject({success:z.boolean(),failure:z.boolean()}),notificationKind=z.enum(notificationKinds)
   const notificationFields={name:z.string().min(1).max(80),enabled:z.boolean(),events:notificationEvents,config:publicNotificationConfig}
@@ -105,6 +106,10 @@ export function mcpHandler(services:Services,principal:Principal){
    description:'Read the latest worker heartbeat. Online indicates a heartbeat within 30 seconds.',
    inputSchema:z.object({}),annotations:read
   },async()=>call('read',()=>workerStatus(services.db)))
+  server.registerTool('list_recovery_points',{
+   description:'Read retained snapshots and published server archives, newest first. Filter by UTC day, kind, source or search. Recorded metadata does not prove a successful restore.',
+   inputSchema:recoveryCatalogInput,annotations:read
+  },async input=>call('read',()=>recoveryCatalog(services.db,input)))
   server.registerTool('get_schedule_health',{
    description:'Read all enabled schedules, including folders, in pages of ten. Issues first. Compare each last scheduled slot with the last published copy, which may be manual. This does not verify restores.',
    inputSchema:z.strictObject({offset:z.number().int().min(0).max(2147483647).optional()}),annotations:read
