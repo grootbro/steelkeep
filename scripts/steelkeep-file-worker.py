@@ -486,7 +486,38 @@ def discover(roots, proc=Path('/proc')):
     return {'engines': sorted(engines), 'containers': len(containers), 'folders': folders, 'partial': partial}
 
 
-def poll(config, discovery=False):
+def publish_inventory(directory):
+    """Run as a dedicated unprivileged service without worker credentials."""
+    report = discover({})
+    with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as stream:
+        json.dump({key: report[key] for key in ('engines', 'containers', 'partial')}, stream)
+        stream.flush()
+        os.fchmod(stream.fileno(), 0o644)
+    os.replace(stream.name, directory / 'inventory.json')
+
+
+def merge_inventory(report, path):
+    # Treat the local helper as untrusted. A stale or invalid report must
+    # neither propagate extra fields nor prevent normal backup polling.
+    try:
+        with opened(path) as fd:
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022
+                    and 0 <= time.time() - info.st_mtime <= 120 and info.st_size <= 1024)
+            host = json.loads(os.read(fd, 1025))
+        require(isinstance(host, dict) and set(host) == {'engines', 'containers', 'partial'})
+        require(isinstance(host['engines'], list) and all(isinstance(e, str) and e in PROCESSES.values()
+                                                         for e in host['engines']))
+        require(type(host['containers']) is int and 0 <= host['containers'] <= 2048
+                and type(host['partial']) is bool)
+        report['engines'] = sorted(set(report['engines']).union(host['engines']))
+        report['containers'] = max(report['containers'], host['containers'])
+        report['partial'] |= host['partial']
+    except (OSError, ValueError, Failure, RecursionError):
+        report['partial'] = True
+
+
+def poll(config, discovery=False, host_report=None):
     origin, token, roots, password, scratch = config
 
     def send(action, body, headers=None):
@@ -495,6 +526,8 @@ def poll(config, discovery=False):
     body = {'version': '2', 'roots': list(roots)}
     if discovery:
         body['discovery'] = discover(roots)
+        if host_report is not None:
+            merge_inventory(body['discovery'], host_report)
     job = send('poll', body)['job']
     if job is None:
         return 'idle'
@@ -545,6 +578,10 @@ def main():
     run.add_argument('--once', action='store_true')
     run.add_argument('--discover', action='store_true',
                      help='Report engine hints, container count and approved folder categories on poll')
+    run.add_argument('--host-report', type=Path)
+    inventory = commands.add_parser('inventory')
+    inventory.add_argument('--directory', required=True, type=Path)
+    inventory.add_argument('--once', action='store_true')
     recover = commands.add_parser('restore')
     for flag in ('archive', 'password-file', 'target'):
         recover.add_argument('--' + flag, type=Path, required=True)
@@ -559,10 +596,22 @@ def main():
         resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, hard))
     if args.command == 'restore':
         return restore(args)
+    if args.command == 'inventory':
+        require(os.geteuid() != 0 and args.directory.is_absolute()
+                and args.directory.resolve(strict=True) == args.directory
+                and args.directory.stat().st_uid == os.geteuid()
+                and not args.directory.stat().st_mode & 0o022)
+        while True:
+            publish_inventory(args.directory)
+            if args.once:
+                return
+            time.sleep(60)
+    if args.host_report and not args.discover:
+        parser.error('--host-report requires --discover')
     config = settings(args.config)
     while True:
         try:
-            status = poll(config, args.discover)
+            status = poll(config, args.discover, args.host_report)
             if args.once or status != 'idle':
                 print(status, flush=True)
             if args.once:

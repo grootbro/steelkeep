@@ -57,6 +57,21 @@ with tempfile.TemporaryDirectory() as tmp:
         (app / str(i)).touch()
     assert worker.discover(roots, proc)['partial']
 
+    inventory = base / 'inventory.json'
+    with patch.object(worker, 'discover', return_value={**result, 'engines': ['mongodb', 'postgres', 'redis']}):
+        worker.publish_inventory(base)
+    report = worker.discover({}, base / 'missing')
+    worker.merge_inventory(report, inventory)
+    assert report == dict(engines=['mongodb', 'postgres', 'redis'], containers=2, folders=[], partial=True)
+    assert 'assets' not in inventory.read_text()
+    os.utime(inventory, (1, 1))
+    for invalid in (None, '{"engines":["private"],"containers":1,"partial":false}', 'invalid'):
+        if invalid:
+            inventory.write_text(invalid)
+        local = dict(engines=[], containers=0, folders=[], partial=False)
+        worker.merge_inventory(local, inventory)
+        assert local == dict(engines=[], containers=0, folders=[], partial=True)
+
     with patch.object(worker, 'discover', return_value=result) as scan, \
             patch.object(worker, 'request', return_value={'job': None}) as send:
         config = (None, 'token', roots, None, None)
