@@ -153,6 +153,17 @@ try {
       )`.execute(trx)
       await sql`INSERT INTO steelkeep_migrations(version) VALUES(15)`.execute(trx)
     }
+    if(!versions.has(16)){
+      await sql`CREATE TABLE worker_probes(
+        connection_id uuid PRIMARY KEY REFERENCES connections ON DELETE CASCADE,
+        id uuid NOT NULL UNIQUE,revision integer NOT NULL CHECK(revision>0),
+        status text NOT NULL CHECK(status IN ('queued','running','failed','available')),
+        requested_at timestamptz NOT NULL,expires_at timestamptz NOT NULL,
+        started_at timestamptz,finished_at timestamptz,worker_epoch uuid,error_code text
+      )`.execute(trx)
+      await sql`CREATE INDEX worker_probes_pending ON worker_probes(requested_at) WHERE status='queued'`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(16)`.execute(trx)
+    }
   })
   console.log('Steelkeep metadata schema ready')
 } finally { await db.destroy() }

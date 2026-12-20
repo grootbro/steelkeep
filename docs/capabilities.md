@@ -5,6 +5,9 @@ retained snapshot per plan. [Failure channels](notifications.md) can report skip
 slots. [Drive reconnection](google-drive.md) preserves linked plans, and the
 [optional data volume guard](architecture.md) checks space before native work.
 
+[Connection checks](connectivity-roadmap.md#local-worker-checks) report web
+and local worker access independently in the connection profile, REST and MCP.
+
 The features below describe the implementation in this repository. Each test result
 applies to the recorded revision, provider, engine and environment. See the
 [acceptance ledger](acceptance.md), [engine profiles](engine-profiles.md) and

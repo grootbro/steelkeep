@@ -6,7 +6,12 @@ import type {RetentionPolicy} from './retention-policy'
 import type {NotificationKind,NotificationConfig,NotificationEvents} from './notifications-config'
 
 type DateTime = ColumnType<Date, Date | string | undefined, Date | string>
-export const metadataSchemaVersion = 15
+export const metadataSchemaVersion = 16
+interface WorkerProbe {
+  id:string;connection_id:string;revision:number;status:'queued'|'running'|'failed'|'available'
+  requested_at:DateTime;expires_at:DateTime;started_at:DateTime|null;finished_at:DateTime|null
+  worker_epoch:string|null;error_code:string|null
+}
 interface Connection {
   id: string; name: string; kind: 'postgres' | 'mysql' | 'mariadb' | 'mongodb' | 'sqlite' | 'redis' | 'clickhouse' | 'mssql' | 's3' | 'google_drive' | 'google_drive_storage'; config: Record<string, unknown>;
   secret: string; checked_at: DateTime | null; check_status: string; created_at: Generated<Date>; updated_at: Generated<Date>; revision:Generated<number>
@@ -51,6 +56,7 @@ export interface NotificationChannel {id:string;name:string;kind:NotificationKin
 export interface NotificationDelivery {id:string;channel_id:string;channel_revision:number;channel_name:string;kind:NotificationKind;run_id:string|null;event:'success'|'failure'|'test';payload:Record<string,unknown>;status:'queued'|'sending'|'retry_wait'|'succeeded'|'failed'|'uncertain'|'cancelled';attempt:Generated<number>;max_attempts:Generated<number>;execution_token:string|null;worker_epoch:string|null;next_attempt_at:DateTime|null;error_code:string|null;error_message:string|null;created_at:Generated<Date>;finished_at:DateTime|null}
 
 export interface Schema {
+  worker_probes:WorkerProbe
   owner_account:OwnerAccount;browser_sessions:BrowserSession;
   worker_state:{singleton:boolean;epoch:string;started_at:Generated<Date>;heartbeat_at:Generated<Date|null>};
   google_drive_folder_requests:{actor:string;idempotency_key:string;fingerprint:string;connection_id:string;folder_id:string;completed_at:DateTime|null};

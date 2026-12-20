@@ -26,7 +26,7 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
  let guarded=false
  try{
   expect((await sql<{database:string;actor:string}>`SELECT current_database() AS database,current_user AS actor`.execute(db)).rows[0]).toEqual({database:'steelkeep_drive_ci',actor:'steelkeep_drive_ci'})
-  expect((await sql<{version:number}>`SELECT max(version)::integer AS version FROM steelkeep_migrations`.execute(db)).rows[0].version).toBe(15)
+  expect((await sql<{version:number}>`SELECT max(version)::integer AS version FROM steelkeep_migrations`.execute(db)).rows[0].version).toBe(16)
   const fresh=(await sql<{connections:number;runs:number;artifacts:number;owners:number;outbox:number;states:number;grants:number}>`SELECT (SELECT count(*)::integer FROM connections) AS connections,(SELECT count(*)::integer FROM runs) AS runs,(SELECT count(*)::integer FROM artifacts) AS artifacts,(SELECT count(*)::integer FROM owner_account) AS owners,(SELECT count(*)::integer FROM outbox) AS outbox,(SELECT count(*)::integer FROM google_drive_oauth_states) AS states,(SELECT count(*)::integer FROM google_drive_grants) AS grants`.execute(db)).rows[0]
   expect(fresh).toEqual({connections:0,runs:0,artifacts:0,owners:0,outbox:0,states:0,grants:0})
   expect(await db.selectFrom('google_drive_folder_requests').select('connection_id').limit(1).execute()).toEqual([]);guarded=true

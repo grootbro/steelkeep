@@ -10,7 +10,7 @@ proposed capabilities.
 | Surface | Existing implementation | Gap |
 | --- | --- | --- |
 | Database connectivity | [Connection contracts](../server/contracts.ts), [services](../server/services.ts), [engine adapters](../server/engines/index.ts) accept exact allowlisted remote hosts and engine-specific credentials/TLS. | Reachable remote databases already work through direct network connections. No saved SSH host, tunnel or execution placement exists. |
-| Connection probe | `Services.probeConnection()` runs an adapter connection from the API process. `testConnection()` records availability only for the current connection revision. | Worker liveness, worker network access and native backup privileges need their own checks. |
+| Connection probe | A connection profile offers independent API and local worker checks tied to the saved revision. | Driver access alone cannot prove native backup or restore permissions. |
 | Worker ownership | [Worker](../server/worker.ts) uses one installation-wide PostgreSQL advisory lock, worker epoch and per-run execution tokens. Loss of its ownership connection aborts native work. | One local worker owns execution. A second process using the same metadata connection is refused. |
 | Liveness | Per-run `heartbeat_at` is updated during execution. The local worker also records an epoch-fenced heartbeat and reports it through REST, MCP and Configuration. | Public liveness, metadata readiness and worker liveness answer different operational questions. Remote-worker health and placement remain separate work. |
 | Native execution | [Process runner](../server/process.ts) uses an explicit executable allowlist, argv, sanitized environment, private credential files, bounded output, resource limits and process-group termination. | No SSH supervisor exists. Do not add arbitrary remote commands or user-supplied executables to this mechanism. |
@@ -34,14 +34,20 @@ The [worker recovery tests](../tests/worker-recovery.integration.test.ts) cover 
 stale ownership, exhausted delivery and preservation of source and target holds.
 The [acceptance ledger](acceptance.md) identifies separate runtime qualification.
 
+## Local worker checks
+
+After migration 16, open a connection and choose **Test from worker**.
+The configure-scoped request queues one check for the saved revision. Use
+`POST /api/v1/connections/:id/worker-probe` with `{"revision":1}` (substitute
+the current revision), or MCP `request_worker_probe`. Read the latest result with
+GET on the same path or `get_worker_probe` under the read scope.
+
+Concurrent requests share the pending check. Unfinished checks expire after
+60 seconds. Edits make earlier results stale. A restarted worker cannot reuse a
+previous worker's running claim. Results never replace the separate API check.
+An available result only proves the adapter's connection check passed at that time.
+
 ## Remaining connectivity work
-
-### P0: show where a connection probe ran
-
-Keep connection checks revision-safe. Identify whether each probe ran in the web
-process or the executor. Keep verified stages and sanitized error codes distinct
-from a general driver refusal. This is a prerequisite for showing multiple
-executors on one connection profile.
 
 ### P1: one complete, narrowly qualified SSH profile
 
