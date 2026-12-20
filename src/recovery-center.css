@@ -4,6 +4,10 @@
 .rc-filters,.rc-footer,.rc-history,.rc-name,.rc-icon{display:flex;align-items:center;gap:10px}
 .rc-filters,.rc-footer{padding:14px 22px;flex-wrap:wrap;justify-content:space-between}
 .rc-filters{padding-top:0}
+@media(min-width:931px){
+ .app .rc-filters>select,.app .rc-filters>input[type=date]{width:164px;flex:0 0 164px}
+ .rc-filters .rc-search{min-width:0;flex:1 1 180px}
+}
 .rc-search{flex:1 1 220px;position:relative}
 .rc-search svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--muted)}
 .app .rc-filters :is(input,select),.app .rc-details select{min-width:0;min-height:40px;background-color:var(--ground);border:1px solid var(--line);border-radius:7px;font-size:13px;color:var(--ink);padding-inline:12px}
@@ -24,7 +28,7 @@
 .rc-name small{font-size:11px;margin-top:2px}
 .rc-published{display:inline-block;font-size:11px;padding:3px 8px;border-radius:6px;color:var(--muted)}
 .rc-footer{border-top:1px solid var(--line)}
-.rc-details{padding:21px 24px 24px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;overflow-wrap:anywhere}
+.rc-details{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;overflow-wrap:anywhere}
 .rc-details h3,.rc-details p,.rc-details ol,.rc-details pre{margin:0}
 .rc-details h3{font-size:17px;margin-bottom:4px}
 .rc-details p,.rc-details li,.rc-details label,.rc-details a,.rc-history{font-size:13px;line-height:1.6}
@@ -33,6 +37,10 @@
 .rc-history{background:none;border:none;justify-self:start;padding:0;gap:6px}
 .rc-hash,.rc-details pre{padding:12px 14px;border-radius:8px;white-space:pre-wrap;font-size:12px;overflow-wrap:anywhere}
 .rc-hash span,.rc-hash code{display:block}
+.rc-hash code{font-size:11px}
+.rc-details .rc-command{position:relative}
+.rc-details .rc-command pre{padding-right:48px}
+.rc-command button{position:absolute;top:5px;right:6px}
 .rc-hash code+span{margin-top:8px}
 .rc-details .actions,.rc-footer .actions{flex-wrap:wrap}
 .rc-details .actions{justify-content:space-between}
@@ -53,5 +61,5 @@
  .rc-filters,.rc-footer{padding-inline:16px}
  .rc-filters select,.rc-filters input[type=date]{flex:1 1 125px;width:130px}
  .rc-search{flex-basis:100%}
- .rc-details{padding:16px}
+
 }

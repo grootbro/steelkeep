@@ -1,6 +1,6 @@
 import {useEffect,useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
-import {ArrowUpRight,ChevronRight,Cloud,Database,Download,Folder,HardDrive,History,Search,X} from 'lucide-react'
+import {ArrowUpRight,Check,ChevronRight,Cloud,Copy,Database,Download,Folder,HardDrive,History,Search,X} from 'lucide-react'
 import type {RecoveryCatalog} from '../server/recovery-catalog'
 import {engineName} from '../shared/engines'
 import {api,type Artifact,type ArtifactCheck} from './state'
@@ -104,7 +104,7 @@ function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory}:{
 
 function ServerRecovery({point:p}:{point:Point}){
  const image=p.kind==='image',multi=p.partCount>0
- const [remote,setRemote]=useState(false),[error,setError]=useState('')
+ const [remote,setRemote]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState('')
  const command='python3 -I steelkeep-'+p.id+'.py --input '+(multi?'manifest.json':'archive.tar')+(multi?(remote?' --remote drive:backups':' --parts ./parts'):'')+' --key '+(image?'./identity.txt':'./password')+' --target ./recovered'
  async function download(){
   try{(await import('./recovery-kit')).recoveryKit(p);setError('')}catch(e){setError((e as Error).message)}
@@ -116,7 +116,9 @@ function ServerRecovery({point:p}:{point:Point}){
    <li>{multi?(remote?'Set your rclone folder in the command.':'Place all original parts in ./parts. '):''} Run as a non-root user. The target must be new.</li>
   </ol>
   {multi&&<label>Archive parts <select value={remote?'remote':'local'} onChange={e=>setRemote(e.target.value==='remote')}><option value="local">Local directory</option><option value="remote">Google Drive via rclone</option></select></label>}
-  <pre>{command}</pre>
+  <div className="rc-command"><pre>{command}</pre><button type="button" className="icon-button" aria-label={copied===command?'Command copied':'Copy recovery command'} onClick={async()=>{
+    try{await navigator.clipboard.writeText(command);setCopied(command);setError('')}catch{setError('Select the command above to copy it manually.')}
+  }}>{copied===command?<Check size={15}/>:<Copy size={15}/>}</button></div>
   <p>{image?'The kit writes verified raw files. Import copies to new volumes and test boot offline.':'Check the restored files before switching applications over.'} The kit contains tools and hashes only.</p>
   {error&&<p role="alert" className="form-error">{error}</p>}
   <div className="actions"><button className="primary" onClick={()=>void download()}><Download size={15}/>Download recovery kit</button>

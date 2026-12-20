@@ -14,6 +14,7 @@ module.exports = async function checkRecovery({page, theme, directory}) {
   const images=page.locator('.rc-row').filter({hasText:'Application server'})
   await images.first().waitFor()
   await shot('catalog')
+  assert.ok(await page.locator('.rc-filters').evaluate(el => el.getBoundingClientRect().height < 80), 'Desktop filters must fit in one row')
   await images.first().click()
   const dialog=page.getByRole('dialog')
   await dialog.getByText('Manifest SHA-256',{exact:false}).waitFor()
