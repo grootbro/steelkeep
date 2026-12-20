@@ -4,15 +4,23 @@ import pino from 'pino'
 import {connectDb} from './db'
 import {Services} from './services'
 import {createApp} from './app'
+import {maxFileUpload} from './server-files'
 
 // Start owns document rendering; Elysia owns every product API and MCP operation.
 const root=resolve('dist/client')
 const {default:start}=await import(pathToFileURL(resolve('dist/server/server.js')).href) as {default:{fetch:(request:Request)=>Promise<Response>}}
 const {db}=connectDb(),api=createApp(new Services(db)),log=pino({name:'steelkeep'})
 const server=Bun.serve({
-  hostname:process.env.HOST??'127.0.0.1',port:Number(process.env.PORT??4310),maxRequestBodySize:65536,
+  hostname:process.env.HOST??'127.0.0.1',port:Number(process.env.PORT??4310),maxRequestBodySize:maxFileUpload,
   async fetch(request,listener){
     const url=new URL(request.url)
+    const upload=url.pathname==='/api/v1/file-worker/upload'&&request.method==='POST'
+    if(request.body){
+      const length=Number(request.headers.get('content-length'))
+      if(!request.headers.has('content-length')||!Number.isSafeInteger(length)||length<0||length>(upload?maxFileUpload:65536))
+        return new Response('A bounded Content-Length is required.',{status:413})
+    }
+    if(upload)listener.timeout(request,240)
     if(request.method==='POST'&&url.pathname==='/api/v1/google-drive/archives/import')listener.timeout(request,240)
     if(request.method==='GET'&&/^\/api\/v1\/backups\/[a-f0-9-]+\/download$/.test(url.pathname))listener.timeout(request,60)
     if(url.pathname.startsWith('/api/')||url.pathname==='/mcp'||url.pathname.startsWith('/openapi'))return api.handle(request)

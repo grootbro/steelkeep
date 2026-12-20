@@ -2,8 +2,10 @@
 
 Steelkeep connects directly to allowlisted sources and destinations. This document
 describes how the local worker reports readiness and preserves execution state,
-then defines the requirements for SSH transport and outbound workers. Both are
-proposed capabilities.
+then defines the requirements for SSH transport and distributed database execution.
+[Outbound file workers](server-file-recovery.md) already use a separate identity,
+short renewable leases and verified Google Drive publication. They do not accept
+database credentials, remote shell commands or restore commands.
 
 ## Current connectivity and execution
 

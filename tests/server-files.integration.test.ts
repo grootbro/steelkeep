@@ -1,0 +1,143 @@
+import {test,expect} from 'bun:test'
+import {randomUUID} from 'node:crypto'
+import {sql,type Kysely} from 'kysely'
+import {config} from '../server/config'
+import {connectDb,type Schema} from '../server/db'
+import {allScopes,tokenHash,type Principal} from '../server/auth'
+import {ServerFiles,workerRequest,scheduleFiles,maxFileUpload} from '../server/server-files'
+
+const target=new URL(config.databaseUrl())
+if(process.env.STEELKEEP_GOOGLE_DRIVE_ACCEPTANCE!=='synthetic-ci'||target.hostname!=='127.0.0.1'||target.port!=='5432'||target.pathname!=='/steelkeep_drive_ci'||target.username!=='steelkeep_drive_ci'||target.search||target.hash)throw new Error('File worker tests require the isolated loopback CI metadata fixture.')
+
+const owner:Principal={actor:'ci-owner',credentialKind:'owner',scopes:allScopes}
+const agent:Principal={actor:'ci-agent',credentialKind:'agent',scopes:['configure']}
+const reader:Principal={actor:'ci-reader',credentialKind:'agent',scopes:['read']}
+const schedule={cron:'15 4 * * *',timezone:'Asia/Bangkok'}
+const endpoint='https://worker.example.invalid'
+
+async function fixture(check:(db:Kysely<Schema>)=>Promise<void>){
+ const {db}=connectDb()
+ try{
+  await db.connection().execute(async connection=>{
+   // The partial unique index is part of overlap protection, so copy indexes too.
+   for(const table of ['connections','file_workers','file_plans','file_jobs']){
+    await sql`CREATE TEMP TABLE ${sql.table(table)} (LIKE public.${sql.table(table)} INCLUDING ALL)`.execute(connection)
+   }
+   await sql`CREATE TEMP TABLE audit_events (actor text,action text,subject_id uuid)`.execute(connection)
+   await check(connection)
+  })
+ }finally{await db.destroy()}
+}
+
+async function setup(db:Kysely<Schema>){
+ const files=new ServerFiles(db),storageId=randomUUID()
+ await db.insertInto('connections').values({id:storageId,kind:'google_drive_storage',name:'Synthetic archive',
+  check_status:'untested',checked_at:null,config:{readOnly:false},secret:'no-live-grant'}).execute()
+ const worker=await files.enroll(owner,'Worker A')
+ const input={name:'Uploads',root:'uploads',workerId:worker.id,storageId,...schedule}
+ const request=(action:string,body:unknown,token=worker.token,headers:Record<string,string>={})=>workerRequest(db,
+  new Request(endpoint,{method:'POST',body:JSON.stringify(body),headers:{authorization:'Bearer '+token,'content-type':'application/json',...headers}}),action)
+ const poll=(roots=['uploads'],token=worker.token)=>request('poll',{version:'1',roots},token)
+ const claim=async(id:string)=>{
+  const result=await poll()
+  if(!('job' in result)||!result.job)throw new Error('Worker did not receive its assignment')
+  expect(result.job).toEqual({id,root:'uploads',maxBytes:maxFileUpload,lease:expect.stringMatching(/^[a-f0-9]{64}$/)})
+  return {id,lease:result.job.lease}
+ }
+ const inspect=async(id:string)=>(await sql`SELECT status,error_code,lease_hash,file_id FROM file_jobs WHERE id=${id}`.execute(db)).rows[0]
+ return {files,worker,input,request,poll,claim,inspect}
+}
+
+test('file worker credentials, aliases, assignment leases and archive integrity are independently checked',()=>fixture(async db=>{
+ const {files,worker,input,request,poll,claim,inspect}=await setup(db)
+ const other=await files.enroll(owner,'Worker B')
+ await expect(files.enroll(agent,'Denied')).rejects.toMatchObject({code:'OWNER_REQUIRED'})
+ await expect(files.revoke(agent,worker.id)).rejects.toMatchObject({code:'OWNER_REQUIRED'})
+ await expect(files.list(agent)).rejects.toMatchObject({code:'FORBIDDEN'})
+ await expect(files.create(reader,input)).rejects.toMatchObject({code:'FORBIDDEN'})
+ await expect(files.create(owner,input)).rejects.toMatchObject({code:'WORKER_UNAVAILABLE'})
+ const stored=await sql`SELECT token_hash FROM file_workers WHERE id=${worker.id}`.execute(db)
+ expect(stored.rows[0]).toEqual({token_hash:tokenHash(worker.token)})
+ const browserHeaders:Record<string,string>[]=[{origin:'https://example.invalid'},{cookie:'synthetic=1'}]
+ for(const headers of browserHeaders){
+  await expect(request('poll',{version:'1',roots:['uploads']},worker.token,headers)).rejects.toMatchObject({code:'UNAUTHORIZED'})
+ }
+ await expect(poll(['uploads'],'skfw_'+'0'.repeat(64))).rejects.toMatchObject({code:'UNAUTHORIZED'})
+ for(const root of ['../uploads','/srv/uploads','foo/bar','.', 'bad name']){
+  await expect(poll([root])).rejects.toMatchObject({code:'INVALID_INPUT'})
+  await expect(files.create(owner,{...input,root})).rejects.toMatchObject({code:'INVALID_INPUT'})
+ }
+ expect(await poll()).toEqual({job:null})
+ await expect(files.create(owner,{...input,root:'unlisted'})).rejects.toMatchObject({code:'WORKER_UNAVAILABLE'})
+ await expect(files.create(owner,{...input,storageId:randomUUID()})).rejects.toMatchObject({code:'INVALID_STORAGE'})
+ const plan=await files.create(owner,input),key=randomUUID()
+ await expect(files.create(owner,input)).rejects.toMatchObject({code:'PLAN_EXISTS'})
+ await expect(files.run(agent,plan.id,key)).rejects.toMatchObject({code:'FORBIDDEN'})
+ const job=await files.run(owner,plan.id,key)
+ expect(await files.run(owner,plan.id,key)).toEqual(job)
+ await expect(files.run(owner,plan.id,randomUUID())).rejects.toMatchObject({code:'PLAN_BUSY'})
+ expect(await poll(['other'])).toEqual({job:null})
+ expect(await poll(['uploads'],other.token)).toEqual({job:null})
+ const lease=await claim(job.id)
+ expect(await poll()).toEqual({job:null})
+ expect(await inspect(job.id)).toMatchObject({status:'running',lease_hash:tokenHash(lease.lease)})
+ const view=await files.list(reader)
+ expect(view.owner).toBe(false)
+ for(const secret of [worker.token,tokenHash(worker.token),lease.lease,tokenHash(lease.lease)])expect(JSON.stringify(view)).not.toContain(secret)
+ await expect(request('heartbeat',lease,other.token)).rejects.toMatchObject({code:'LEASE_LOST'})
+ await expect(request('heartbeat',{id:job.id,lease:'0'.repeat(64)})).rejects.toMatchObject({code:'LEASE_LOST'})
+ expect(await request('heartbeat',lease)).toEqual({ok:true})
+ const upload=()=>workerRequest(db,new Request(endpoint,{method:'POST',body:new Uint8Array([1,2,3]),headers:{
+  authorization:'Bearer '+worker.token,'content-type':'application/octet-stream','content-length':'3',
+  'x-job-id':job.id,'x-job-lease':lease.lease,'x-archive-sha256':'0'.repeat(64)
+ }}),'upload')
+ // Mismatch must finish locally, before even requesting a provider file ID.
+ await expect(upload()).rejects.toMatchObject({code:'CHECKSUM_MISMATCH'})
+ expect(await inspect(job.id)).toMatchObject({status:'failed',error_code:'CHECKSUM_MISMATCH',file_id:null,lease_hash:null})
+ await expect(upload()).rejects.toMatchObject({code:'LEASE_LOST'})
+ expect(await files.run(owner,plan.id,key)).toEqual(job)
+ const next=await files.run(owner,plan.id,randomUUID()),active=await claim(next.id)
+ await expect(request('fail',{...active,code:'secret diagnostics'})).rejects.toMatchObject({code:'INVALID_INPUT'})
+ await expect(request('fail',{...lease,code:'DISK_SPACE'})).rejects.toMatchObject({code:'LEASE_LOST'})
+ expect(await request('fail',{...active,code:'DISK_SPACE'})).toEqual({ok:true})
+ expect(await inspect(next.id)).toMatchObject({status:'failed',error_code:'DISK_SPACE',lease_hash:null})
+}))
+
+test('file scheduler deduplicates slots, records misses and overlaps, and fences expired or revoked attempts',()=>fixture(async db=>{
+ const {files,worker,input,request,poll,claim,inspect}=await setup(db)
+ await poll()
+ const plan=await files.create(owner,input)
+ const due=async(date:Date)=>{
+  await sql`UPDATE file_plans SET next_due=${date} WHERE id=${plan.id}`.execute(db)
+  await scheduleFiles(db)
+  const jobs=await sql<{id:string;status:string;error_code:string|null}>`SELECT id,status,error_code FROM file_jobs WHERE plan_id=${plan.id} AND due_at=${date}`.execute(db)
+  expect(jobs.rows).toHaveLength(1)
+  return jobs.rows[0]
+ }
+ const expire=(id:string)=>sql`UPDATE file_jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=${id}`.execute(db)
+ const now=Date.now()
+ expect(await due(new Date(now-120000))).toMatchObject({status:'skipped',error_code:'MISSED_SLOT'})
+ const slot=new Date(now-30000),queued=await due(slot)
+ expect(queued.status).toBe('queued')
+ expect(await due(slot)).toEqual(queued)
+ expect(await due(new Date(now-20000))).toMatchObject({status:'skipped',error_code:'OVERLAP'})
+ await expire(queued.id)
+ expect(await poll()).toEqual({job:null})
+ await scheduleFiles(db)
+ expect(await inspect(queued.id)).toMatchObject({status:'failed',error_code:'WORKER_TIMEOUT'})
+ const running=await due(new Date(now-10000)),lease=await claim(running.id)
+ await expire(running.id)
+ await expect(request('heartbeat',lease)).rejects.toMatchObject({code:'LEASE_LOST'})
+ await scheduleFiles(db)
+ expect(await inspect(running.id)).toMatchObject({status:'interrupted',error_code:'LEASE_EXPIRED',lease_hash:null})
+ await files.update(owner,plan.id,{...schedule,enabled:false})
+ await expect(files.run(owner,plan.id,randomUUID())).rejects.toMatchObject({code:'PLAN_DISABLED'})
+ await files.update(owner,plan.id,{...schedule,enabled:true})
+ const job=await files.run(owner,plan.id,randomUUID()),current=await claim(job.id)
+ await files.revoke(owner,worker.id)
+ await expect(request('heartbeat',current)).rejects.toMatchObject({code:'UNAUTHORIZED'})
+ await expect(poll()).rejects.toMatchObject({code:'UNAUTHORIZED'})
+ await expect(files.update(owner,plan.id,{...schedule,enabled:true})).rejects.toMatchObject({code:'WORKER_UNAVAILABLE'})
+ expect(await inspect(job.id)).toMatchObject({status:'interrupted',error_code:'WORKER_REVOKED',lease_hash:null})
+ expect((await files.list(owner)).plans[0]).toMatchObject({id:plan.id,enabled:false,nextDue:null})
+}))

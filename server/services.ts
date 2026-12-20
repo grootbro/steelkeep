@@ -262,7 +262,7 @@ export class Services {
     trx.selectFrom('restore_intents').select('id').where('target_id','=',id).executeTakeFirst(),
     trx.selectFrom('target_blocks').select('run_id').where('target_id','=',id).executeTakeFirst()
    ])
-   if(references.some(Boolean))throw new AppError('CONNECTION_IN_USE','This connection is referenced by a plan, operation, artifact or recovery history and must be retained.',409)
+   if(references.some(Boolean)||(await sql`SELECT 1 FROM file_plans WHERE storage_id=${id} LIMIT 1`.execute(trx)).rows.length)throw new AppError('CONNECTION_IN_USE','This connection is referenced by a plan, operation, artifact or recovery history and must be retained.',409)
    await trx.deleteFrom('connections').where('id','=',id).execute();await audit(trx,actor,'connection.unused.deleted',id)
    return {id,deleted:true as const}
   })

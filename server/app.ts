@@ -1,4 +1,5 @@
 import {googleDriveRoutes} from './google-drive/routes'
+import {ServerFiles,workerRequest} from './server-files'
 import { Elysia, t } from 'elysia'
 import { openapi } from '@elysia/openapi'
 import {connectionInput,connectionUpdateInput,planInput,planUpdateInput,commandInput,prepareRestoreInput,startRestoreInput,errorResponse,idResponse,connectionResponse,planResponse,jobResponse,artifactResponse,restorePreparedResponse,overviewResponse,agentInput,tokenInput,agentResponse,tokenResponse,issuedTokenResponse,auditResponse,sourceBlockResponse,targetBlockResponse,artifactAvailabilityResponse} from './contracts'
@@ -29,10 +30,13 @@ const workerProbeResponse=t.Object({probe:t.Nullable(t.Object({
  requestedAt:t.String(),expiresAt:t.String(),startedAt:t.Nullable(t.String()),finishedAt:t.Nullable(t.String()),errorCode:t.Nullable(t.String())
 }))})
 const errors={400:errorResponse,401:errorResponse,403:errorResponse,404:errorResponse,409:errorResponse,422:errorResponse,429:errorResponse,405:errorResponse,416:errorResponse,500:errorResponse,503:errorResponse,504:errorResponse}
-export const capabilities={engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles.map(profile=>({...profile})),operations:['list','configure','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_worker_probe','request_worker_probe','get_recovery_evidence','google_drive','google_drive_recovery'],restore:{target:'precreated-empty',reviewExpiresSeconds:600},schedules:{missed:'skip',overlap:'skip',timezone:'IANA',upcomingCount:3},support:'Engine-specific schema/version limits apply. Native tools, helper and mounts must be provisioned; consult the documented compatibility matrix.'}
+export const capabilities={engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles.map(profile=>({...profile})),operations:['list','configure','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_worker_probe','request_worker_probe','server_files','get_recovery_evidence','google_drive','google_drive_recovery'],restore:{target:'precreated-empty',reviewExpiresSeconds:600},schedules:{missed:'skip',overlap:'skip',timezone:'IANA',upcomingCount:3},support:'Engine-specific schema/version limits apply. Native tools, helper and mounts must be provisioned; consult the documented compatibility matrix.'}
 export function createApp(services:Services){
  validateScopedTokens()
  const ready=metadataReadiness(services.db)
+ const files=new ServerFiles(services.db)
+ const fileSchedule={cron:t.Nullable(t.String({minLength:1,maxLength:80})),timezone:t.String({minLength:1,maxLength:80})}
+ const fileName=t.String({minLength:1,maxLength:80})
  const ownerAuth=new OwnerAuth(services.db),history=new HistoryServices(services.db),planHistory=new PlanHistoryServices(services.db)
  const sessionCookie=(value:string)=>({value,httpOnly:true,sameSite:'strict' as const,secure:process.env.STEELKEEP_SECURE_COOKIE==='true',path:'/',maxAge:7*86400})
  const principals=new WeakMap<Request,ReturnType<Services['authenticate']>>()
@@ -47,6 +51,8 @@ export function createApp(services:Services){
   const origin=request.headers.get('origin')
   if(origin&&!config.allowedOrigins().includes(origin)){set.status=403;return {error:{code:'ORIGIN_NOT_ALLOWED',message:'Origin not allowed.'}}}
   const path=url.pathname.replace(/\/+$/,'')||'/'
+  const remote=/^\/api\/v1\/file-worker\/(poll|heartbeat|fail|upload)$/.exec(url.pathname)
+  if(remote&&request.method==='POST')return await workerRequest(services.db,request,remote[1])
   if(['/api/v1/health','/api/v1/ready','/api/v1/google-drive/oauth/callback'].includes(path)&&request.method==='GET')return
   if((path==='/api/v1/auth/status'&&request.method==='GET')||(['/api/v1/auth/setup','/api/v1/auth/setup-link/claim','/api/v1/auth/login','/api/v1/auth/logout','/api/v1/session/logout'].includes(path)&&request.method==='POST'))return
   const principal=await authenticate(request)
@@ -63,6 +69,17 @@ export function createApp(services:Services){
   set.status=error instanceof AppError?error.status:500;return {error:safeFailure(error)}
  })
  .use(googleDriveRoutes(services,authenticate))
+ .get('/api/v1/server-files',async({request})=>files.list(await authenticate(request)),{detail:{operationId:'listServerFiles'}})
+ .post('/api/v1/server-files/workers',async({request,body})=>files.enroll(await authenticate(request),body.name),{
+  body:t.Object({name:fileName}),detail:{operationId:'enrollFileWorker',description:'Installation owner only. Save the returned credential once on the worker.'}})
+ .post('/api/v1/server-files/workers/:id/revoke',async({request,params})=>files.revoke(await authenticate(request),params.id),{
+  params,detail:{operationId:'revokeFileWorker'}})
+ .post('/api/v1/server-files/plans',async({request,body})=>files.create(await authenticate(request),body),{
+  body:t.Object({...fileSchedule,name:fileName,workerId:t.String({format:'uuid'}),root:t.String(),storageId:t.String({format:'uuid'})}),detail:{operationId:'createFilePlan'}})
+ .post('/api/v1/server-files/plans/:id/schedule',async({request,params,body})=>files.update(await authenticate(request),params.id,body),{
+  params,body:t.Object({...fileSchedule,enabled:t.Boolean()}),detail:{operationId:'updateFileSchedule'}})
+ .post('/api/v1/server-files/plans/:id/run',async({request,params,body})=>files.run(await authenticate(request),params.id,body.idempotencyKey),{
+  params,body:t.Object({idempotencyKey:t.String({format:'uuid'})}),detail:{operationId:'runFileBackup'}})
  .use(openapi({provider:null,documentation:{info:{title:'Steelkeep API',version:'0.1.0',description:'Authenticated asynchronous backup and recovery. Read, configure, backup:run, restore:run, jobs:cancel, agents:manage, backup:delete and backup:download scopes are enforced.'},components:{securitySchemes:{installationToken:{type:'http',scheme:'bearer'},browserSession:{type:'apiKey',in:'cookie',name:'steelkeep_session'}}},security:[{installationToken:[]},{browserSession:[]}]}}))
  .get('/openapi',()=>new Response(openapiPage,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}}),{beforeHandle:guard('read'),detail:{hide:true}})
  .get('/openapi/assets/scalar.js',()=>new Response(Bun.file(new URL('../node_modules/@scalar/api-reference/dist/browser/standalone.js',import.meta.url)),{headers:{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'}}),{beforeHandle:guard('read'),detail:{hide:true}})
