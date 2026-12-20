@@ -1,6 +1,6 @@
-import {useState,type FormEvent} from 'react'
+import {useEffect,useState,type FormEvent} from 'react'
 import {useQuery} from '@tanstack/react-query'
-import {Link} from '@tanstack/react-router'
+import {Link,useLocation} from '@tanstack/react-router'
 import {Archive,ArrowUpRight,Check,Clock,Copy,ExternalLink,Folder,HardDrive,KeyRound,LoaderCircle,Play,Plus,Server} from 'lucide-react'
 import {api,ApiError,type Connection} from './state'
 import {readPendingBackups,writePendingBackups,type PendingBackups} from './pending-backups'
@@ -32,6 +32,13 @@ export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:strin
   const pendingActor='server-files/'+actor
   const pending=useQuery({queryKey:['pending-file-backups',actor],queryFn:()=>readPendingBackups(window.sessionStorage,pendingActor),enabled:canRun,staleTime:Infinity})
   const data=query.data
+  const hash=useLocation({select:location=>location.hash.replace(/^#/,'')})
+  const target=data?.plans.find(plan=>'plan-'+plan.id===hash)?.id
+  useEffect(()=>{
+    if(!target)return
+    const frame=requestAnimationFrame(()=>document.getElementById('plan-'+target)?.scrollIntoView({block:'center'}))
+    return ()=>cancelAnimationFrame(frame)
+  },[target])
   if(query.error&&(!data||query.error instanceof ApiError&&[401,403,404].includes(query.error.status)))return <div className="notice error" role="alert">{query.error.message}<button className="secondary small" onClick={()=>void query.refetch()}>Retry</button></div>
   if(!data)return <p className="panel-empty" role="status">Loading servers…</p>
   const {workers,plans,jobs}=data
@@ -98,7 +105,7 @@ export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:strin
         const worker=workers.find(w=>w.id===plan.workerId),storage=connections.find(c=>c.id===plan.storageId)
         const blocked=worker?.status!=='online'?'Worker '+(worker?.status??'unavailable'):!worker.roots.includes(plan.root)?'Source unavailable':!storage?'Storage unavailable':''
         const running=jobs.find(j=>j.planId===plan.id&&active(j)),recover=!!pending.data?.[plan.id]
-        return <li className="sf-plan" key={plan.id}>
+        return <li className="sf-plan" id={'plan-'+plan.id} key={plan.id}>
           <div className="sf-name"><span className="connection-icon blue">{imageWorker(worker)?<HardDrive size={18}/>:<Folder size={18}/>} </span><div><strong>{plan.name}</strong><small>{worker?.name??'Unknown worker'} / {plan.root} → {storage?.name??'Unknown storage'}</small></div></div>
           <div><div className="sf-label">{!plan.enabled&&<Badge status="paused"/>}{plan.cron?<code>{plan.cron}</code>:'Manual only'}</div>
             {plan.cron&&<small>{plan.enabled&&plan.nextDue?'Next '+planTime(plan.nextDue,plan.timezone)+' · ':''}{plan.timezone}</small>}

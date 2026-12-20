@@ -10,6 +10,7 @@ import {PlanHistoryServices,planHistoryInput,planEngineKinds} from './plan-histo
 import {deletionReviewInput,deletionRequestInput} from './artifact-deletions'
 import {workerStatus} from './readiness'
 import {ServerFiles,filePlanInput,fileScheduleInput} from './server-files'
+import {scheduleHealth} from './schedule-health'
 import {dashboardRecovery} from './dashboard-recovery'
 import {dashboardRecoveryPageSize} from '../shared/dashboard-recovery'
 
@@ -104,6 +105,10 @@ export function mcpHandler(services:Services,principal:Principal){
    description:'Read the latest worker heartbeat. Online indicates a heartbeat within 30 seconds.',
    inputSchema:z.object({}),annotations:read
   },async()=>call('read',()=>workerStatus(services.db)))
+  server.registerTool('get_schedule_health',{
+   description:'Read all enabled schedules, including folders, in pages of ten. Issues first. Compare each last scheduled slot with the last published copy, which may be manual. This does not verify restores.',
+   inputSchema:z.strictObject({offset:z.number().int().min(0).max(2147483647).optional()}),annotations:read
+  },async({offset})=>call('read',()=>scheduleHealth(services.db,offset)))
   server.registerTool('get_recovery_evidence',{
    outputSchema:wrapped(z.object({offset:z.number().int(),total:z.number().int(),rows:z.array(z.object({
     sourceId:id,sourceName:z.string(),sourceKind:z.string(),

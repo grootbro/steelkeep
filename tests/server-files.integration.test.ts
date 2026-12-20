@@ -105,6 +105,25 @@ test('file worker credentials, aliases, assignment leases and archive integrity 
  expect(await inspect(next.id)).toMatchObject({status:'failed',error_code:'DISK_SPACE',lease_hash:null})
 }))
 
+test('saving an unchanged file schedule preserves a due slot until the scheduler records it',()=>fixture(async db=>{
+ const {files,input,poll}=await setup(db)
+ await poll()
+ const plan=await files.create(owner,input)
+ const overdue=new Date(Date.now()-120000)
+ await sql`UPDATE file_plans SET next_due=${overdue} WHERE id=${plan.id}`.execute(db)
+ await files.update(owner,plan.id,{...schedule,enabled:true})
+ await scheduleFiles(db)
+ const slots=await sql`SELECT status,error_code FROM file_jobs WHERE plan_id=${plan.id} AND due_at=${overdue}`.execute(db)
+ expect(slots.rows).toEqual([{status:'skipped',error_code:'MISSED_SLOT'}])
+
+ await sql`UPDATE file_plans SET next_due=${overdue} WHERE id=${plan.id}`.execute(db)
+ await files.update(owner,plan.id,{...schedule,timezone:'UTC',enabled:true})
+ const changed=await sql`SELECT next_due FROM file_plans WHERE id=${plan.id} AND next_due>${overdue}`.execute(db)
+ expect(changed.rows).toHaveLength(1)
+ await files.update(owner,plan.id,{...schedule,timezone:'UTC',enabled:false})
+ expect((await files.list(owner)).plans[0]).toMatchObject({enabled:false,nextDue:null})
+}))
+
 test('file scheduler deduplicates slots, records misses and overlaps, and fences expired or revoked attempts',()=>fixture(async db=>{
  const {files,worker,input,request,poll,claim,inspect}=await setup(db)
  await poll()

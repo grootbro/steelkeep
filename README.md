@@ -2,7 +2,7 @@
 
 <a href="docs/assets/dashboard-dark.png"><img src="docs/assets/readme-poster.png" alt="Steelkeep. Backups you can restore."></a>
 
-<p>Self-hosted backups for eight database engines, Google Drive folders Linux folders and whole-disk snapshots.</p>
+<p>Self-hosted backups for eight database engines, Google Drive folders, Linux folders and whole-disk snapshots.</p>
 
 <strong><a href="#self-host">Self-host</a> · <a href="#database-profiles">Database profiles</a> · <a href="#google-drive">Google Drive</a> · <a href="#api-and-ai-agents">MCP and API</a></strong>
 
@@ -15,6 +15,7 @@
 | **Recover a server** | Stream a [read-only disk set](docs/disk-images.md) to Google Drive using zstd and age. Recover new raw images on another Linux host using the Drive manifest, trusted hashes and an offline key. Prepare consistent snapshots separately. |
 | **Back up server files** | Enroll a [Linux file worker](docs/server-file-recovery.md) over outbound HTTPS. Choose a folder alias and schedule an encrypted Restic archive to Google Drive. Large archives use [verified parts](docs/assemble.md) up to 128 MiB each. Restore to a fresh directory with your own recovery password. |
 | **Run backups on your schedule** | Connect a supported database or Google Drive folder. Run a backup now or schedule it in your timezone. Store archives in S3-compatible storage or Google Drive. |
+| **Catch missed runs** | Expand active schedules on the dashboard to compare the last scheduled run, latest recorded copy and next run across database, Drive and server folder plans. Manual backups leave missed slots visible. |
 | **See what’s recoverable** | Inspect each source’s latest retained snapshot, its object check and its latest verified restore. Open job logs or download an archive with complete-byte SHA-256 verification. |
 | **Restore with a review** | Choose a separate empty target and review its identity before writing. Inspect the result of the checksum and restored-data validation. |
 | **Keep and automate** | Set days-based or GFS retention, protect snapshots with locks, and grant scripts and AI agents scoped access through REST, OpenAPI or native MCP. |

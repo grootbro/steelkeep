@@ -8,6 +8,7 @@ import {active,Badge,bytes,date,duration} from './ui'
 import {activityDays,activityScale,recentStorage} from './dashboard-data'
 import {isBackupPlanSource,isBackupPlanStorage} from './plan-connections'
 import {api,ApiError,type Job,type Overview} from './state'
+import {ScheduleSummary} from './schedule-health'
 import './dashboard.css'
 
 const statuses=['succeeded','failed','running','queued','cancelling','cancelled','interrupted'] as const
@@ -49,6 +50,7 @@ export function Dashboard({data,jobs,name,onSelect,onConnection,onPlan}:{data:Ov
 
     {needsFirstBackup&&<section className="first-backup"><div className="first-backup-heading"><div><h2>Set up your first backup</h2><p>{!sources.length?'Add the database or Drive folder you want to protect.':!volumes.length?'Add S3-compatible or Google Drive storage for your backup files.':sourcesBlocked?'The source is blocked pending operator review. Testing its connection cannot clear the safety block.':!hasSource||!hasStorage?'Check your source and storage before creating a plan.':!data.plans.length?'Your source and storage are checked. Create a backup plan.':plansBlocked?'Existing plans have blocked sources. Review them before starting another backup.':'Open a plan and run your first backup. Follow capture and upload in Jobs.'}</p></div>{!sources.length||!volumes.length?onConnection&&<button className="primary" onClick={onConnection}><Plus size={15}/>Add connection</button>:!hasSource||!hasStorage?<Link className="secondary" to="/$section" params={{section:'connections'}}>{sourcesBlocked?'Review blocked source':'Check connections'}<ArrowRight size={14}/></Link>:!data.plans.length?onPlan&&<button className="primary" onClick={onPlan}><Plus size={15}/>Create plan</button>:<Link className="primary" to="/$section" params={{section:'plans'}}>{plansBlocked?'Review plans':'Open plans'}<ArrowRight size={14}/></Link>}</div><ol className="first-backup-steps"><li className={hasSource?'ready':''}>{hasSource?<CheckCircle2 size={16}/>:<Database size={16}/>}<span>Backup source<small>{hasSource?'Connection checked':sourcesBlocked?'Blocked · operator review':sources.length?'Needs a connection check':'Not added yet'}</small></span></li><li className={hasStorage?'ready':''}>{hasStorage?<CheckCircle2 size={16}/>:<HardDrive size={16}/>}<span>Backup storage<small>{hasStorage?'Storage access checked':volumes.length?'Needs a connection check':'Not added yet'}</small></span></li><li className={data.plans.length&&!plansBlocked?'ready':''}>{data.plans.length&&!plansBlocked?<CheckCircle2 size={16}/>:<Clock size={16}/>}<span>Backup plan<small>{data.plans.length?(plansBlocked?'Source requires review':data.plans.every(plan=>!plan.enabled)?'Paused · manual runs available':'Plan created'):'Source, storage and schedule'}</small></span></li></ol></section>}
 
+    <ScheduleSummary onSelect={onSelect}/>
     <ActivityChart data={data} jobs={jobs}/>
 
     <div className="dashboard-lower">

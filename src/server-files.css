@@ -29,6 +29,8 @@
   .sf-list>li{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;padding:15px 18px}
   .sf-plan .actions{grid-column:1/-1}
 }
+
+.sf-plan:target{scroll-margin-top:90px;background:color-mix(in srgb,var(--accent) 9%,transparent)}
 @container(max-width:480px){
   .sf-list>li{grid-template-columns:minmax(0,1fr);padding:15px 16px}
   .sf-list>li>button,.sf-list .actions{justify-self:start}

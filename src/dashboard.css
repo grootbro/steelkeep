@@ -5,6 +5,21 @@
   --job-cancelling:#e4a96c;--job-cancelled:#909bab;--job-interrupted:#c99fe8;
   --job-backup:#8182ef;--job-restore:#6ba8d9;
 }
+
+.schedule-summary summary{display:flex;align-items:center;gap:10px;padding:15px 22px;font-size:13px;cursor:pointer;list-style:none}
+.schedule-summary summary::-webkit-details-marker{display:none}
+.schedule-summary summary>svg{flex:none;color:var(--muted)}
+.schedule-summary summary>svg:last-child{margin-left:auto}
+.schedule-summary[open] summary>svg:last-child{transform:rotate(180deg)}
+.schedule-summary .schedule-totals{display:flex;flex-wrap:wrap;gap:6px 16px;margin-left:8px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.schedule-summary :is(summary,.dashboard-recovery-table) .schedule-warning{color:var(--warning);font-weight:600}
+.schedule-summary td,.schedule-summary th{overflow-wrap:anywhere}
+.schedule-summary .dashboard-recovery-table table{min-width:760px}
+@media(max-width:650px){
+  .schedule-summary summary{display:grid;grid-template-columns:auto 1fr auto;gap:6px 10px;padding:14px 16px}
+  .schedule-summary summary>svg:last-child{grid-column:3;grid-row:1}
+  .schedule-summary .schedule-totals{grid-column:2/4;margin:0}
+}
 .dashboard .succeeded{--job-color:var(--job-succeeded)}
 .dashboard .failed{--job-color:var(--job-failed)}
 .dashboard .running{--job-color:var(--job-running)}

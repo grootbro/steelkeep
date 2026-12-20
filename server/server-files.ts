@@ -102,7 +102,10 @@ export class ServerFiles{
   const v=parse(fileScheduleInput,input)
   return this.db.transaction().execute(async db=>{
    const due=next(v,await clock(db))
-   const changed=await sql`UPDATE file_plans SET enabled=${v.enabled},cron=${v.cron},timezone=${v.timezone},next_due=${v.enabled?due:null}
+   // Preserve a pending slot on an unchanged schedule, even if it became due while saving.
+   const changed=await sql`UPDATE file_plans SET enabled=${v.enabled},cron=${v.cron},timezone=${v.timezone},
+    next_due=CASE WHEN enabled AND ${v.enabled} AND cron=${v.cron} AND timezone=${v.timezone} AND next_due IS NOT NULL
+      THEN next_due ELSE ${v.enabled?due:null} END
     WHERE id=${plan} AND worker_id IN (SELECT id FROM file_workers WHERE revoked_at IS NULL AND (${!v.cron} OR version<>'2-image')) RETURNING id`.execute(db)
    if(!changed.rows.length)throw unavailable()
    await audit(db,p.actor,'file.plan.updated',plan)
