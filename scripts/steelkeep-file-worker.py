@@ -597,12 +597,15 @@ def main():
     if args.command == 'restore':
         return restore(args)
     if args.command == 'inventory':
-        require(os.geteuid() != 0 and args.directory.is_absolute()
-                and args.directory.resolve(strict=True) == args.directory
-                and args.directory.stat().st_uid == os.geteuid()
-                and not args.directory.stat().st_mode & 0o022)
+        require(os.geteuid() != 0 and args.directory.is_absolute())
+        # DynamicUser with RuntimeDirectoryPreserve creates a managed symlink
+        # into /run/private. Validate the real directory and write there.
+        directory = args.directory.resolve(strict=True)
+        info = directory.stat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                and not info.st_mode & 0o022)
         while True:
-            publish_inventory(args.directory)
+            publish_inventory(directory)
             if args.once:
                 return
             time.sleep(60)
