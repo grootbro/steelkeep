@@ -196,6 +196,36 @@ test('file scheduler deduplicates slots, records misses and overlaps, and fences
 
 const checksum=(value:string|Uint8Array)=>createHash('sha256').update(value).digest('hex')
 
+test('Drive recognizes the first Restic tar part while subsequent parts remain binary',()=>fixture(async db=>{
+ const {files,input,worker,request}=await setup(db)
+ const poll=()=>request('poll',{version:'2',roots:['uploads']})
+ await poll()
+ const plan=await files.create(owner,{...input,cron:null})
+ const {id}=await files.run(owner,plan.id,randomUUID())
+ const result=await poll()
+ if(!('job' in result)||!result.job)throw new Error('Missing folder assignment')
+ const lease=result.job.lease
+ const types:string[]=[]
+ const ids=spyOn(GoogleDriveClient.prototype,'generateIds').mockImplementation(async()=>[randomUUID()])
+ const store=spyOn(GoogleDriveClient.prototype,'uploadOrReconcileFile').mockImplementation(async input=>{
+  const {body,id,name,mimeType}=input
+  const bytes=body instanceof Uint8Array?body:new Uint8Array(await body.arrayBuffer())
+  types.push(mimeType)
+  return {id,name,mimeType,parents:[input.parentId],sha256Checksum:checksum(bytes),size:String(bytes.length),
+   version:'1',trashed:false,capabilities:{canDownload:true},appProperties:input.appProperties}
+ })
+ try{
+  for(const [i,body] of ['abc','def'].entries()){
+   await workerRequest(db,new Request(endpoint,{method:'POST',body:new TextEncoder().encode(body),headers:{
+    authorization:'Bearer '+worker.token,'content-type':'application/octet-stream','content-length':'3',
+    'x-job-id':id,'x-job-lease':lease,'x-archive-sha256':checksum(body),'x-part-index':String(i)
+   }}),'part')
+  }
+  expect(await request('complete',{id,lease,parts:2,format:'restic-tar',size:6,sha256:checksum('abcdef')})).toEqual({ok:true})
+  expect(types).toEqual(['application/x-tar','application/octet-stream','application/json'])
+ }finally{store.mockRestore();ids.mockRestore()}
+}))
+
 test('v2 publishes sequential verified parts once, fences image workers and authenticates the final manifest',()=>fixture(async db=>{
  const {files,input,worker,request,inspect}=await setup(db)
  const poll=()=>request('poll',{version:'2-image',roots:['uploads']})
@@ -234,6 +264,7 @@ test('v2 publishes sequential verified parts once, fences image workers and auth
   await expect(upload(1,'abc')).rejects.toMatchObject({code:'INVALID_INPUT'})
   await expect(upload(0,'abc',checksum('abc'),maxPartBytes+1)).rejects.toMatchObject({code:'INVALID_INPUT'})
   expect(await upload(0,'abc')).toEqual({ok:true})
+  expect(store.mock.calls[0]?.[0].mimeType).toBe('application/octet-stream')
   expect(await upload(0,'abc')).toEqual({ok:true})
   await expect(upload(0,'zzz')).rejects.toMatchObject({code:'CHECKSUM_MISMATCH'})
   await expect(upload(0,'zzz',checksum('abc'))).rejects.toMatchObject({code:'CHECKSUM_MISMATCH'})
