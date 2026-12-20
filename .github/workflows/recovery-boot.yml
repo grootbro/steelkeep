@@ -1,0 +1,31 @@
+name: Recovered Linux disk boot
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-boot.yml'
+      - 'tests/disk-boot.sh'
+      - 'tests/disk-image.py'
+      - 'scripts/steelkeep-image.py'
+      - 'scripts/steelkeep-assemble.py'
+
+permissions:
+  contents: read
+
+jobs:
+  recovery-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install userspace tools for the disposable runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age zstd qemu-system-x86 seabios e2fsprogs cpio kmod
+      - name: Encrypt, recover and boot two synthetic ext4 images in QEMU
+        env:
+          STEELKEEP_ACCEPTANCE: synthetic-restic
+        run: bash tests/disk-boot.sh

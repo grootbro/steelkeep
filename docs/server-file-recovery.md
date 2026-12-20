@@ -10,7 +10,7 @@ credentials, owner token or metadata database access.
 Use this for bounded folders such as application uploads and static content.
 Use database plans for live database files. Keep separate records of the database
 snapshots, services, owners and mounts required to rebuild an application.
-Boot disks and whole-machine images require separate recovery procedures.
+For whole-machine recovery, use the [disk image worker](disk-images.md) with read-only snapshots.
 
 ## Enroll and start
 

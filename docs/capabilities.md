@@ -69,3 +69,12 @@ applies to the recorded revision, provider, engine and environment. See the
   For real worker starts and database round trips, use the separate qualification
   recorded with those releases. Browser fixtures establish rendering and wiring.
   Native recovery requires complete archive verification and checks of restored data.
+
+## Linux server recovery
+
+The [folder worker](server-file-recovery.md) can send large encrypted archives in
+verified parts. The [image worker](disk-images.md) streams a prepared set of
+read-only snapshots once. Both use outbound HTTPS, the same server plan API and
+an [offline assembler](assemble.md). Disk recovery writes fresh raw files.
+Snapshot acquisition, cloud resource provisioning, network isolation and cutover
+remain operator steps. A completed upload does not certify a boot or service recovery.

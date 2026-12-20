@@ -1,7 +1,7 @@
 import {useState,type FormEvent} from 'react'
 import {useQuery} from '@tanstack/react-query'
 import {Link} from '@tanstack/react-router'
-import {Archive,ArrowUpRight,Check,Clock,Copy,ExternalLink,Folder,KeyRound,LoaderCircle,Play,Plus,Server} from 'lucide-react'
+import {Archive,ArrowUpRight,Check,Clock,Copy,ExternalLink,Folder,HardDrive,KeyRound,LoaderCircle,Play,Plus,Server} from 'lucide-react'
 import {api,ApiError,type Connection} from './state'
 import {readPendingBackups,writePendingBackups,type PendingBackups} from './pending-backups'
 import {planTime} from './plan-connections'
@@ -10,10 +10,12 @@ import './server-files.css'
 
 type Worker={id:string;name:string;roots:string[];status:'online'|'offline'|'revoked';heartbeatAt:string|null;version:string|null}
 type FilePlan={id:string;name:string;workerId:string;root:string;storageId:string;cron:string|null;timezone:string;enabled:boolean;nextDue:string|null}
-type FileJob={id:string;planId:string;status:'queued'|'running'|'uploading'|'succeeded'|'failed'|'interrupted'|'skipped';createdAt:string;finishedAt:string|null;dueAt:string|null;sha256:string|null;size:number|null;fileId:string|null;errorCode:string|null}
+type FileJob={id:string;format:'restic-tar'|'disk-image'|null;manifestSha256:string|null;partCount:number;uploadedBytes:number;planId:string;status:'queued'|'running'|'uploading'|'succeeded'|'failed'|'interrupted'|'skipped';createdAt:string;finishedAt:string|null;dueAt:string|null;sha256:string|null;size:number|null;fileId:string|null;errorCode:string|null}
 type FileOverview={owner:boolean;workers:Worker[];plans:FilePlan[];jobs:FileJob[]}
 type Editor={kind:'worker'}|{kind:'plan';plan?:FilePlan}|{kind:'archive';job:FileJob}
 const base='/server-files',guide='https://github.com/grootbro/steelkeep/blob/main/docs/server-file-recovery.md'
+const imageGuide='https://github.com/grootbro/steelkeep/blob/main/docs/disk-images.md'
+const imageWorker=(w?:Worker)=>w?.version==='2-image'
 const active=(job:FileJob)=>['queued','running','uploading'].includes(job.status)
 const confirmed=(error:unknown)=>error instanceof ApiError&&error.status>=400&&error.status<500&&error.status!==408
 const message=(error:unknown)=>error instanceof Error?error.message:'Request failed.'
@@ -70,61 +72,62 @@ export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:strin
       setNotice(sent&&!confirmed(error)?'Run result unconfirmed. Use Recover result to check the same request.':message(error))
     }finally{setBusy(false);reload()}
   }
-  const planBlock=!devices.length?'An online worker must report at least one folder.':!stores.length?'Connect writable Google Drive storage first.':null
+  const planBlock=!devices.length?'An online worker must report a folder or disk set.':!stores.length?'Connect writable Google Drive storage first.':null
   return <div className="server-files">
     {query.error&&<div className="notice error" role="alert">Displayed data may be stale. {query.error.message}<button className="secondary small" onClick={reload}>Retry</button></div>}
     {notice&&<div className="notice error" role="alert">{notice}<button className="secondary small" onClick={()=>setNotice('')}>Dismiss</button></div>}
     <section className="panel">
       <div className="panel-heading"><div><h2>Remote workers</h2><p>{workers.filter(w=>w.status==='online').length} online · {workers.length} registered · Last checked {date(new Date(query.dataUpdatedAt).toISOString())}</p></div>
-        <div className="actions"><Guide/>{owner&&<button className="primary small" onClick={()=>setEditor({kind:'worker'})}><Plus size={14}/>Add worker</button>}</div>
+        <div className="actions"><Guide/><Guide image/>{owner&&<button className="primary small" onClick={()=>setEditor({kind:'worker'})}><Plus size={14}/>Add worker</button>}</div>
       </div>
-      {!workers.length?<Empty compact icon={<Server size={22}/>} heading="Connect a Linux server">{owner?'Add a worker and choose the folders it can read on that server. The worker connects over HTTPS.':'An installation owner can enroll a worker to back up server files.'}</Empty>:
+      {!workers.length?<Empty compact icon={<Server size={22}/>} heading="Connect a Linux server">{owner?'Add a worker and select approved folders or read-only disk snapshots. The worker connects over HTTPS.':'An installation owner can enroll a worker to back up server files.'}</Empty>:
       <ul className="sf-list">{workers.map(worker=><li key={worker.id} className="sf-worker">
-        <div className="sf-name"><span className="connection-icon violet"><Server size={18}/></span><div><strong>{worker.name}</strong><small>{worker.version??'Version unknown'} · {worker.id.slice(0,8)}</small></div></div>
+        <div className="sf-name"><span className="connection-icon violet"><Server size={18}/></span><div><strong>{worker.name}</strong><small>{imageWorker(worker)?'Disk images':worker.version?'Folders · v'+worker.version:'Awaiting setup'} · {worker.id.slice(0,8)}</small></div></div>
         <div><Badge status={worker.status}/><small>{worker.heartbeatAt?'Last seen '+date(worker.heartbeatAt):'No heartbeat received'}</small></div>
-        <div className="sf-roots">{worker.roots.length?worker.roots.map(root=><code key={root}><Folder size={12}/>{root}</code>):<span className="muted">No folders reported</span>}</div>
+        <div className="sf-roots">{worker.roots.length?worker.roots.map(root=><code key={root}>{imageWorker(worker)?<HardDrive size={12}/>:<Folder size={12}/>}{root}</code>):<span className="muted">No sources reported</span>}</div>
         {owner&&worker.status!=='revoked'&&<button className="secondary small" disabled={busy} onClick={()=>void revoke(worker)}>Revoke</button>}
       </li>)}</ul>}
     </section>
     <section className="panel">
-      <div className="panel-heading"><div><h2>File backup plans</h2><p>Encrypted Restic archives in Google Drive · 512 MiB per archive</p></div>
-        {canConfigure&&<button className="secondary small" disabled={!!planBlock||busy} onClick={()=>setEditor({kind:'plan'})}><Plus size={14}/>Create file plan</button>}
+      <div className="panel-heading"><div><h2>Server backup plans</h2><p>Encrypted folders and disk images · Google Drive</p></div>
+        {canConfigure&&<button className="secondary small" disabled={!!planBlock||busy} onClick={()=>setEditor({kind:'plan'})}><Plus size={14}/>Create server plan</button>}
       </div>
       {canConfigure&&planBlock&&<p className="sf-hint">{planBlock} {!stores.length&&<Link to="/$section" params={{section:'connections'}}>Open connections</Link>}</p>}
       {pending.error&&<p className="form-error" role="alert">{pending.error.message}</p>}
       {plans.length?<ul className="sf-list">{plans.map(plan=>{
         const worker=workers.find(w=>w.id===plan.workerId),storage=connections.find(c=>c.id===plan.storageId)
-        const blocked=worker?.status!=='online'?'Worker '+(worker?.status??'unavailable'):!worker.roots.includes(plan.root)?'Folder unavailable':!storage?'Storage unavailable':''
+        const blocked=worker?.status!=='online'?'Worker '+(worker?.status??'unavailable'):!worker.roots.includes(plan.root)?'Source unavailable':!storage?'Storage unavailable':''
         const running=jobs.find(j=>j.planId===plan.id&&active(j)),recover=!!pending.data?.[plan.id]
         return <li className="sf-plan" key={plan.id}>
-          <div className="sf-name"><span className="connection-icon blue"><Folder size={18}/></span><div><strong>{plan.name}</strong><small>{worker?.name??'Unknown worker'} / {plan.root} → {storage?.name??'Unknown storage'}</small></div></div>
+          <div className="sf-name"><span className="connection-icon blue">{imageWorker(worker)?<HardDrive size={18}/>:<Folder size={18}/>} </span><div><strong>{plan.name}</strong><small>{worker?.name??'Unknown worker'} / {plan.root} → {storage?.name??'Unknown storage'}</small></div></div>
           <div><div className="sf-label">{!plan.enabled&&<Badge status="paused"/>}{plan.cron?<code>{plan.cron}</code>:'Manual only'}</div>
             {plan.cron&&<small>{plan.enabled&&plan.nextDue?'Next '+planTime(plan.nextDue,plan.timezone)+' · ':''}{plan.timezone}</small>}
             {blocked&&<small className="sf-warning">{blocked}</small>}
           </div>
           <div className="actions">
-            {canConfigure&&<button className="secondary small" disabled={busy||!worker||worker.status==='revoked'} onClick={()=>setEditor({kind:'plan',plan})}><Clock size={14}/>Schedule</button>}
+            {canConfigure&&!imageWorker(worker)&&<button className="secondary small" disabled={busy||!worker||worker.status==='revoked'} onClick={()=>setEditor({kind:'plan',plan})}><Clock size={14}/>Schedule</button>}
             {canRun&&<button className="primary small" disabled={busy||!pending.data||!!pending.error||(!recover&&(!plan.enabled||!!blocked||!!running))} onClick={()=>void run(plan)}>{running&&!recover?<LoaderCircle size={14} className="spin"/>:<Play size={14}/>}{recover?'Recover result':running?'In progress':'Run now'}</button>}
           </div>
         </li>
-      })}</ul>:(!canConfigure||!planBlock)&&<p className="panel-empty">No file backup plans yet.</p>}
+      })}</ul>:(!canConfigure||!planBlock)&&<p className="panel-empty">No server plans yet.</p>}
     </section>
     <section className="panel">
-      <div className="panel-heading"><div><h2>File backup history</h2><p>Latest 100 jobs · Archive checks and offline recovery</p></div><Archive size={18}/></div>
+      <div className="panel-heading"><div><h2>Server backup history</h2><p>Latest 100 jobs · Archive checks and offline recovery</p></div><Archive size={18}/></div>
       {jobs.length?<ul className="sf-list">{jobs.map(job=><li className="sf-job" key={job.id}>
         <div><strong>{plans.find(p=>p.id===job.planId)?.name??job.planId}</strong><small>{job.dueAt?'Scheduled '+date(job.dueAt):'Manual · '+date(job.createdAt)} · {job.id.slice(0,8)}</small></div>
         <div><Badge status={job.status}/>{job.errorCode&&<small className="sf-warning">{job.errorCode}</small>}</div>
-        <div>{job.size!==null&&<span className="numeric">{bytes(job.size)}</span>}{job.finishedAt&&<small>Finished {date(job.finishedAt)}</small>}</div>
+        <div>{(job.size!==null||job.uploadedBytes>0)&&<span className="numeric">{bytes(job.size??job.uploadedBytes)}</span>}
+          {job.partCount>0&&<small>{job.format==='disk-image'?'Disk image':'Folder'} · {job.partCount} {job.partCount===1?'part':'parts'} verified</small>}{job.finishedAt&&<small>Finished {date(job.finishedAt)}</small>}</div>
         {canRecover(job)&&<button className="secondary small" onClick={()=>setEditor({kind:'archive',job})}>View archive<ArrowUpRight size={14}/></button>}
-      </li>)}</ul>:<p className="panel-empty">Run a file plan to see its status and archive here.</p>}
+      </li>)}</ul>:<p className="panel-empty">Run a server plan to see its status and archive here.</p>}
     </section>
     {editor?.kind==='worker'&&owner&&<Modal title="Add worker" onClose={close}><Enroll busy={busy} setBusy={setBusy} reload={reload} close={close}/></Modal>}
-    {editor?.kind==='plan'&&canConfigure&&<Modal title={editor.plan?'Edit file schedule':'Create file plan'} onClose={close}><PlanForm plan={editor.plan} devices={devices} stores={stores} busy={busy} setBusy={setBusy} done={done} reload={reload}/></Modal>}
-    {editor?.kind==='archive'&&<Modal title="Recover server files" onClose={close}><ArchiveDetails job={editor.job}/></Modal>}
+    {editor?.kind==='plan'&&canConfigure&&<Modal title={editor.plan?'Edit file schedule':'Create server plan'} onClose={close}><PlanForm plan={editor.plan} devices={devices} stores={stores} busy={busy} setBusy={setBusy} done={done} reload={reload}/></Modal>}
+    {editor?.kind==='archive'&&<Modal title={editor.job.format==='disk-image'?'Recover disk images':'Recover server files'} onClose={close}><ArchiveDetails job={editor.job}/></Modal>}
   </div>
 }
 
-function Guide(){return <a className="sf-guide" href={guide} target="_blank" rel="noreferrer">Worker guide<ExternalLink size={13}/></a>}
+function Guide({image=false}:{image?:boolean}){return <a className="sf-guide" href={image?imageGuide:guide} target="_blank" rel="noreferrer">{image?'Disk images':'Folders'}<ExternalLink size={13}/></a>}
 type FormActions={busy:boolean;setBusy:(busy:boolean)=>void;reload:()=>void}
 const folder='/etc/steelkeep-worker'
 function Enroll({busy,setBusy,close,reload}:FormActions&{close:()=>void}){
@@ -144,13 +147,13 @@ function Enroll({busy,setBusy,close,reload}:FormActions&{close:()=>void}){
     <label>Worker token<input className="mono" readOnly value={issued.token} autoComplete="off" spellCheck={false} onFocus={event=>event.currentTarget.select()}/></label>
     <button className="secondary small" onClick={async()=>{try{await navigator.clipboard.writeText(issued.token);setCopied(true);setError('')}catch{setError('Select the token and copy it manually.')}}}>{copied?<Check size={14}/>:<Copy size={14}/>}{copied?'Copied':'Copy token'}</button>
     {error&&<p role="alert" className="form-error">{error}</p>}
-    <p>Set up the worker on Linux with Python 3, Restic and a separate recovery password. Store a second copy of that password outside the server.</p>
-    <p>In the worker configuration, set <code>origin</code> to <code>{window.location.protocol==='https:'?window.location.origin:'https://your-steelkeep-host'}</code> and choose the folder aliases this worker can report.</p>
-    <pre className="sf-command">python3 scripts/steelkeep-file-worker.py run --config {folder}/worker.json</pre>
-    <div className="form-bottom"><Guide/><button className="primary" onClick={close}>I saved the token</button></div>
+    <p>For folders, use Restic and a separate recovery password. For whole disks, use read-only snapshots and an age public key. Keep the decryption key off the server.</p>
+    <p>In the worker configuration, set <code>origin</code> to <code>{window.location.protocol==='https:'?window.location.origin:'https://your-steelkeep-host'}</code> and choose the source aliases this worker can report.</p>
+    <div className="actions"><Guide/><Guide image/></div>
+    <div className="form-bottom"><span>Save the token before closing</span><button className="primary" onClick={close}>I saved the token</button></div>
   </div>:<form onSubmit={submit}>
     <label>Worker name<input name="name" maxLength={80} placeholder="Production uploads" required/></label>
-    <p className="form-hint">Each Linux worker makes outbound HTTPS requests to Steelkeep. Choose folders on the server. Only their aliases are shown here.</p>
+    <p className="form-hint">Each Linux worker makes outbound HTTPS requests to Steelkeep. Choose folders or disk snapshots on the server. Only their aliases are shown here.</p>
     {error&&<p role="alert" className="form-error">{error}</p>}
     <div className="form-bottom"><span>Token shown once</span><Submit busy={busy}>Create worker</Submit></div>
   </form>
@@ -163,11 +166,12 @@ function PlanForm({plan,devices,stores,busy,setBusy,done,reload}:FormActions&{pl
   const [timezone,setTimezone]=useState(plan?.timezone??Intl.DateTimeFormat().resolvedOptions().timeZone)
   const [error,setError]=useState(''),[uncertain,setUncertain]=useState(false)
   const worker=devices.find(w=>w.id===workerId)
+  const image=imageWorker(worker)
   const ready=!!plan||!!worker?.roots.includes(root)&&stores.some(s=>s.id===storageId)
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault()
     if(busy||!ready||uncertain)return
-    const form=new FormData(event.currentTarget),schedule={cron:scheduled?cron.trim():null,timezone:timezone.trim()}
+    const form=new FormData(event.currentTarget),schedule={cron:scheduled&&!image?cron.trim():null,timezone:timezone.trim()}
     if(scheduled&&!schedule.cron){setError('Enter a cron expression or choose manual runs.');return}
     setBusy(true);setError('')
     try{
@@ -183,15 +187,15 @@ function PlanForm({plan,devices,stores,busy,setBusy,done,reload}:FormActions&{pl
     {plan?<h3>{plan.name}</h3>:<div className="form-section">
       <label>Plan name<input name="name" maxLength={80} required placeholder="Daily documents"/></label>
       <div className="field-pair">
-        <label>Worker<select value={workerId} required onChange={e=>{setWorkerId(e.target.value);setRoot('')}}>{!worker&&<option value="">Choose an online worker</option>}{devices.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
-        <label>Folder alias<select value={root} onChange={e=>setRoot(e.target.value)} required disabled={!worker}>{!worker?.roots.includes(root)&&<option value="">Choose folder</option>}{worker?.roots.map(root=><option key={root} value={root}>{root}</option>)}</select></label>
+        <label>Worker<select value={workerId} required onChange={e=>{setWorkerId(e.target.value);setRoot('');setScheduled(false)}}>{!worker&&<option value="">Choose an online worker</option>}{devices.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+        <label>{image?'Disk set':'Folder alias'}<select value={root} onChange={e=>setRoot(e.target.value)} required disabled={!worker}>{!worker?.roots.includes(root)&&<option value="">Choose source</option>}{worker?.roots.map(root=><option key={root} value={root}>{root}</option>)}</select></label>
       </div>
       <label>Google Drive storage<select value={storageId} onChange={e=>setStorageId(e.target.value)} required>{!stores.some(s=>s.id===storageId)&&<option value="">Choose storage</option>}{stores.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
-      <p className="form-hint">Use a folder of regular files. Keep live database directories outside the selected folder.</p>
+      <p className="form-hint">{image?'Each run captures the prepared disk set once. Prepare fresh read-only snapshots before the next run.':'Use regular files. Keep live database directories outside the selected folder.'}</p>
     </div>}
     <div className="form-section">
       {plan&&<label className="checkbox"><input name="enabled" type="checkbox" defaultChecked={plan.enabled}/>Enable this plan</label>}
-      <label className="checkbox"><input type="checkbox" checked={scheduled} onChange={e=>setScheduled(e.target.checked)}/>Run on a schedule</label>
+      {!image&&<label className="checkbox"><input type="checkbox" checked={scheduled} onChange={e=>setScheduled(e.target.checked)}/>Run on a schedule</label>}
       {scheduled&&<>
         <div className="schedule-presets" role="group" aria-label="Schedule presets">{[['Daily at 02:00','0 2 * * *'],['Sunday at 03:00','0 3 * * 0']].map(([label,value])=><button key={value} type="button" aria-pressed={cron===value} onClick={()=>setCron(value)}>{label}</button>)}</div>
         <div className="field-pair">
@@ -202,11 +206,24 @@ function PlanForm({plan,devices,stores,busy,setBusy,done,reload}:FormActions&{pl
       </>}
     </div>
     {error&&<p className="form-error" role="alert">{error}</p>}
-    <div className="form-bottom"><span>{!ready?'Choose a worker, folder and storage':scheduled?'Schedule uses the selected timezone':'Manual runs only'}</span><Submit busy={busy} disabled={!ready||uncertain}>{plan?'Save schedule':'Create plan'}</Submit></div>
+    <div className="form-bottom"><span>{!ready?'Choose a worker, source and storage':scheduled?'Schedule uses the selected timezone':'Manual runs only'}</span><Submit busy={busy} disabled={!ready||uncertain}>{plan?'Save schedule':'Create plan'}</Submit></div>
   </form>
 }
 
 function ArchiveDetails({job}:{job:FileJob}){
+  if(job.manifestSha256&&job.partCount>0){
+    const image=job.format==='disk-image'
+    const command='python3 scripts/steelkeep-assemble.py --manifest manifest.json --manifest-sha256 '+job.manifestSha256+' --sha256 '+job.sha256+' --parts /recovery/parts '
+    return <div className="sf-archive">
+      <p>{job.partCount} verified parts · {bytes(job.size!)}. Save the manifest as <code>manifest.json</code> and place its parts in <code>/recovery/parts</code>. Keep both hashes with your recovery key.</p>
+      <a className="primary small" href={'https://drive.google.com/open?id='+encodeURIComponent(job.fileId!)} target="_blank" rel="noreferrer">Open manifest in Drive<ArrowUpRight size={14}/></a>
+      <div><strong>Archive SHA-256</strong><code>{job.sha256}</code></div>
+      <div><strong>Manifest SHA-256</strong><code>{job.manifestSha256}</code></div>
+      <p>{image?'Recover to a new private directory with your age identity. Boot only in an isolated network after verification.':'Reassemble the archive and restore to a fresh directory using the original Restic password.'}</p>
+      <pre className="sf-command">{image?'set -o pipefail\n'+command+'--stdout | python3 scripts/steelkeep-image.py restore --identity /recovery/key.txt --sha256 '+job.sha256+' --target /recovery/disks':command+'--output /recovery/archive.tar &&\npython3 scripts/steelkeep-file-worker.py restore --archive /recovery/archive.tar --sha256 '+job.sha256+' --password-file /recovery/password --target /recovery/files'}</pre>
+      <div className="actions"><Guide image={image}/><a className="sf-guide" href="https://github.com/grootbro/steelkeep/blob/main/docs/assemble.md" target="_blank" rel="noreferrer">Download by Drive ID<ExternalLink size={13}/></a></div>
+    </div>
+  }
   return <div className="sf-archive">
     <p>Download the encrypted archive and save it as <code>archive.tar</code>. Use the original recovery password on a trusted Linux machine with Restic installed.</p>
     <a className="primary small" href={'https://drive.google.com/open?id='+encodeURIComponent(job.fileId!)} target="_blank" rel="noreferrer">Open in Drive<ArrowUpRight size={14}/></a>
