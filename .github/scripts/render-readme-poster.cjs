@@ -35,13 +35,16 @@ async function main() {
     height: ${height}px;
     overflow: hidden;
     font-family: Inter, sans-serif;
-    color: #f2f2fa;
-    background: radial-gradient(ellipse at 50% 31%, #281f45 0%, #171927 58%, #12151e 100%);
+    color: #fafaff;
+    background:
+      radial-gradient(ellipse at 50% 58%, #615dfb 0%, #302b86 34%, transparent 66%),
+      linear-gradient(#090e21, #151c46 45%, #080c1a);
     text-align: center;
   }
-  main { padding-top: 52px; }
+  .waves { position: absolute; inset: 0; }
+  main { position: relative; padding-top: 39px; }
   .brand {
-    margin: 0 auto 16px;
+    margin: 0 auto 12px;
     position: relative;
     width: 260px;
     height: 75px;
@@ -49,23 +52,37 @@ async function main() {
     mix-blend-mode: lighten;
   }
   .brand img { position: absolute; width: 306px; left: -27.5px; top: -44px; }
-  h1 { margin: 0; font-size: 74px; line-height: 1.1; font-weight: 680; letter-spacing: -.037em; }
-  p { margin: 15px 0 0; color: #c7c6dd; font-size: 26px; line-height: 1.4; font-weight: 430; }
+  h1 { margin: 0; font-size: 84px; line-height: 1.1; font-weight: 690; letter-spacing: -.054em; }
+  h1 span { color: #b6b4ff; }
+  p { margin: 12px 0 0; color: #d7defc; font-size: 29px; line-height: 1.4; letter-spacing: -.018em; }
   figure {
-    margin: 48px auto 0;
-    width: 1264px;
-    height: 548px;
+    margin: 44px auto 0;
+    width: 1360px;
+    height: 594px;
     overflow: hidden;
-    border: 1px solid #52516c;
-    border-radius: 18px;
-    box-shadow: 0 26px 74px #070a15a6;
+    border: 1px solid #958ff8;
+    border-radius: 20px;
+    box-shadow: 0 0 0 8px #cbcaff1a, 0 32px 80px #050616a6;
   }
   figure img { display: block; width: 100%; height: auto; }
 </style>
+<svg class="waves" viewBox="0 0 1600 960" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#739dff"/><stop offset="1" stop-color="#947aff"/>
+    </linearGradient>
+    <g id="lines" stroke="url(#ink)" stroke-width="1.6">
+      ${Array.from({length: 36}, (_, i) =>
+        `<path opacity="${0.18 + i * .012}" d="M-10 ${4 + 16*i} C160 ${90 + 5*i} 180 ${350 + 9*i} 700 440"/>`
+      ).join('')}
+    </g>
+  </defs>
+  <use href="#lines"/><use href="#lines" transform="translate(1600 0) scale(-1 1)"/>
+</svg>
 <main>
   <div class="brand"><img src="${logo}" alt="Steelkeep"></div>
-  <h1>Backups you can restore.</h1>
-  <p>Self-hosted database backups to S3 and Google Drive.</p>
+  <h1>Back up. Verify. <span>Recover.</span></h1>
+  <p>Self-hosted backups for databases, files and disk images.</p>
   <figure><img src="${dashboard}" alt="The Steelkeep dashboard showing snapshot totals and recent job activity."></figure>
 </main>
 </html>`, { waitUntil: 'load' })
@@ -78,7 +95,7 @@ async function main() {
         frameRight: frame.right,
         frameBottom: frame.bottom,
         screenshotWidth: screenshot.naturalWidth,
-        interLoaded: document.fonts.check('680 74px Inter'),
+        interLoaded: document.fonts.check('690 84px Inter'),
       }
     })
     assert.equal(geometry.frameLeft, width - geometry.frameRight)

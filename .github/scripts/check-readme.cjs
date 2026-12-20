@@ -7,8 +7,9 @@ const preview = process.env.STEELKEEP_README_PREVIEW_URL || repository
 const naturalSize = { width: 1600, height: 960 }
 const navigation = [
   ['Self-host', 'self-host'],
-  ['Database profiles', 'database-profiles'],
+  ['Databases', 'database-profiles'],
   ['Google Drive', 'google-drive'],
+  ['Recovery Center', 'recovery-center'],
   ['MCP and API', 'api-and-ai-agents'],
 ]
 
@@ -62,13 +63,19 @@ async function main() {
         for (const [label, id] of navigation) {
           const link = article.locator(`a[href="#${id}"]`).filter({ hasText: label })
           assert.equal(await link.count(), 1, `${label} must link to its README section.`)
+          assert.equal(await link.evaluate(a => a.getClientRects().length), 1, `${label} should fit on one line.`)
         }
-        for (const heading of ['Self-host', 'Database profiles', 'Google Drive', 'API and AI agents']) {
+        for (const heading of ['Self-host', 'Database profiles', 'Google Drive', 'Recovery Center', 'API and AI agents']) {
           assert.equal(await article.getByRole('heading', { name: heading, exact: true }).count(), 1)
         }
         const name = `${mobile ? 'mobile' : 'desktop'}-${colorScheme}`
-        await article.evaluate(element => element.scrollIntoView({ block: 'start', behavior: 'instant' }))
-        await page.waitForFunction(() => document.querySelector('article.markdown-body')?.getBoundingClientRect().top < innerHeight / 2)
+        // Leave room for GitHub's sticky tabs above the poster.
+        await poster.evaluate(img => window.scrollBy({ top: img.getBoundingClientRect().top - 72, behavior: 'instant' }))
+        await page.waitForFunction(() => {
+          const img = document.querySelector('article.markdown-body img')
+          const { x, y, width, bottom } = img.getBoundingClientRect()
+          return bottom <= innerHeight && document.elementFromPoint(x + width / 2, y + 1) === img
+        })
         await page.screenshot({ path: `${directory}/${name}-viewport.png` })
         await article.screenshot({ path: `${directory}/${name}-readme.png` })
         results.push({ name, url: page.url(), image, httpStatus: response.status() })

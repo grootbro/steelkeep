@@ -2,8 +2,9 @@
 
 Use the [README self-host instructions](../README.md#self-host) for a new installation.
 Run setup as the intended non-root service owner and keep private configuration
-outside Git. The default Compose stack supplies PostgreSQL metadata; supply a
-separate S3-compatible bucket and provision the native tools for your engine profile.
+outside Git. The default Compose stack supplies PostgreSQL for metadata.
+Configure an S3-compatible bucket or [Google Drive](google-drive.md) for database
+archives. Check the worker tools required for your engine profile.
 
 ## Network and credentials
 
@@ -35,8 +36,10 @@ actual worker phases and resulting snapshot. Independently test recovery into a
 separate empty destination before relying on backups. Archive metadata checks and
 complete-byte verification are distinct results.
 
-Allow disk space for native tools, worker scratch and the maximum archive size
-(currently 2 GiB). Bound worker CPU/RAM, keep a host free-space reserve and prefer
+Allow disk space for native tools, worker scratch and database or My Drive source
+archives (up to 2 GiB). For Linux workers, follow the separate sizing guidance for
+[folders](server-file-recovery.md#scope-and-limits) and [disk images](disk-images.md).
+Bound worker CPU/RAM, keep a host free-space reserve and prefer
 independent offsite storage. A bucket on the database host is not an offsite copy.
 
 Before upgrading, preserve metadata, encryption keys, archive access and the prior
