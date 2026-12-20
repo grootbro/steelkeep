@@ -5,18 +5,20 @@
 <p><strong>Eight database engines. Google Drive. Linux folders and disk images.</strong><br>
 Manage backups and test restores from one self-hosted dashboard.</p>
 
-<p><strong><a href="#self-host">Self-host</a> · <a href="#database-profiles">Database profiles</a> · <a href="#google-drive">Google Drive</a> · <a href="#recovery-center">Recovery Center</a> · <a href="#api-and-ai-agents">MCP and API</a></strong></p>
+<p><strong><a href="#self-host">Self-host</a> · <a href="#database-profiles">Databases</a> · <a href="#google-drive">Google Drive</a> · <a href="#recovery-center">Recovery&nbsp;Center</a> · <a href="#api-and-ai-agents">MCP and API</a></strong></p>
 
 </div>
 
-## What do you want to back up?
+## What can I back up?
 
-| Source | Destination | Recovery |
+| Source | Storage | Restore to |
 | :--- | :--- | :--- |
-| [Database](docs/engine-profiles.md) | S3-compatible storage or Google Drive | Restore into a separate empty database and validate the result. |
-| [My Drive folder](docs/google-drive.md) | S3-compatible storage or a separate Drive folder | Recover files and portable document exports into an empty Drive folder. |
-| [Linux folder](docs/server-file-recovery.md) | Google Drive | Decrypt a Restic archive into a new directory on another host. |
-| [Linux disk snapshots](docs/disk-images.md) | Google Drive | Reassemble and decrypt a prepared, read-only disk set into new raw images. |
+| [Database](docs/engine-profiles.md) | S3 or Drive | Separate empty database |
+| [My Drive folder](docs/google-drive.md) | S3 or Drive | Empty Drive folder |
+| [Linux folder](docs/server-file-recovery.md) | Drive | New directory on another host |
+| [Linux disk snapshots](docs/disk-images.md) | Drive | New raw disk images |
+
+Use S3-compatible storage or Google Drive. For Drive-to-Drive backups, choose an archive folder outside the source tree.
 
 **Screenshots** · [Dashboard](docs/assets/README.md#dashboard) · [Server discovery](docs/assets/README.md#server-discovery) · [Recovery Center](docs/assets/README.md#recovery-center)
 
