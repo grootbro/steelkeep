@@ -60,6 +60,13 @@ with tempfile.TemporaryDirectory() as tmp:
     inventory = base / 'inventory.json'
     with patch.object(worker, 'discover', return_value={**result, 'engines': ['mongodb', 'postgres', 'redis']}):
         worker.publish_inventory(base)
+    link = base / 'managed'
+    link.symlink_to(base, target_is_directory=True)
+    if os.geteuid() != 0:
+        with patch.object(sys, 'argv', ['worker', 'inventory', '--directory', str(link), '--once']), \
+                patch.object(worker, 'publish_inventory') as publish:
+            worker.main()
+            publish.assert_called_once_with(base.resolve())
     report = worker.discover({}, base / 'missing')
     worker.merge_inventory(report, inventory)
     assert report == dict(engines=['mongodb', 'postgres', 'redis'], containers=2, folders=[], partial=True)
