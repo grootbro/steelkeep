@@ -51,7 +51,7 @@ export function createApp(services:Services){
   const origin=request.headers.get('origin')
   if(origin&&!config.allowedOrigins().includes(origin)){set.status=403;return {error:{code:'ORIGIN_NOT_ALLOWED',message:'Origin not allowed.'}}}
   const path=url.pathname.replace(/\/+$/,'')||'/'
-  const remote=/^\/api\/v1\/file-worker\/(poll|heartbeat|fail|upload)$/.exec(url.pathname)
+  const remote=/^\/api\/v1\/file-worker\/(poll|heartbeat|fail|upload|part|complete)$/.exec(url.pathname)
   if(remote&&request.method==='POST')return await workerRequest(services.db,request,remote[1])
   if(['/api/v1/health','/api/v1/ready','/api/v1/google-drive/oauth/callback'].includes(path)&&request.method==='GET')return
   if((path==='/api/v1/auth/status'&&request.method==='GET')||(['/api/v1/auth/setup','/api/v1/auth/setup-link/claim','/api/v1/auth/login','/api/v1/auth/logout','/api/v1/session/logout'].includes(path)&&request.method==='POST'))return
