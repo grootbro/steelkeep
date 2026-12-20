@@ -13,7 +13,7 @@ test('activity uses UTC dates and authoritative daily data, without counting fai
   expect(activityDays(base,jobs).at(-1)).toMatchObject({backup:1,restore:0,failed:1})
 })
 test('chart ticks are distinct integers and fit the highest operation count',()=>{
-  for(const count of [0,1,2,4,5,19,100,401]){
+  for(const count of [0,1,2,4,5,9,10,19,100,401]){
     const scale=activityScale(count)
     expect(scale.maximum).toBeGreaterThanOrEqual(count)
     expect(new Set(scale.ticks).size).toBe(5)

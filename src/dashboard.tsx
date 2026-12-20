@@ -88,7 +88,7 @@ export function Dashboard({data,jobs,name,onSelect,onConnection,onPlan}:{data:Ov
           }
           const connectionId=job.type==='restore'?job.target_id??job.source_id:job.source_id
           const connection=data.connections.find(item=>item.id===connectionId),subject=name(connectionId)
-          const database=connection?.config.database??(connection?.kind==='sqlite'?connection.config.path:connection?.kind==='redis'?`DB ${String(connection.config.dbIndex??0)}`:undefined)
+          const database=connection?.kind==='google_drive'?undefined:connection?.config.database??(connection?.kind==='sqlite'?connection.config.path:connection?.kind==='redis'?`DB ${String(connection.config.dbIndex??0)}`:undefined)
           const context=connection?[engineName(connection.kind),database?String(database):null].filter(Boolean).join(' · '):job.id.slice(0,12)+'…'
           return <li className="dashboard-job-row" key={job.id}>
             <span className={`dashboard-operation ${job.type}`}>{job.type==='restore'?'Restore':'Backup'}</span>

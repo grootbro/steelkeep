@@ -119,7 +119,7 @@ async function captureDashboard({ browser, storageState }) {
     for (const [root,name,format,parts] of [['media','Media library',null,0],['system','Application server','disk-image',24]]) {
       const plan = randomUUID()
       await db.query("INSERT INTO file_plans(id,name,worker_id,root,storage_id,timezone) VALUES ($1,$2,$3,$4,$5,'UTC')",[plan,name,format?imageWorker:worker,root,currentStorage])
-      await db.query("INSERT INTO file_jobs(id,plan_id,request_key,status,finished_at,file_id,sha256,size,format,part_count,manifest_sha256) VALUES ($1,$2,'demo','succeeded',now()-$3::int*interval '1 minute','syntheticArchive0001',repeat('a',64),$4,$5,$6,$7)",[randomUUID(),plan,parts?5:9,parts?3100000000:32000000,format,parts,parts?'b'.repeat(64):null])
+      await db.query("INSERT INTO file_jobs(id,plan_id,request_key,status,created_at,finished_at,file_id,sha256,size,format,part_count,manifest_sha256) VALUES ($1,$2,'demo','succeeded',now()-($3::int+2)*interval '1 minute',now()-$3::int*interval '1 minute','syntheticArchive0001',repeat('a',64),$4,$5,$6,$7)",[randomUUID(),plan,parts?5:9,parts?3100000000:32000000,format,parts,parts?'b'.repeat(64):null])
     }
     await db.query('COMMIT')
   } catch (error) {

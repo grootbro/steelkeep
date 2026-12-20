@@ -103,7 +103,7 @@
 .dashboard-lower{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);gap:24px;align-items:start}
 .dashboard-jobs{min-width:0}
 .dashboard-jobs .dashboard-heading{align-items:center;padding-bottom:16px}
-.dashboard-heading>select{flex:none;width:128px;min-height:32px;padding:6px 25px 6px 9px;border-radius:6px;font-size:11px;background:transparent;color:var(--ink);text-transform:capitalize}
+.dashboard-heading>select{flex:none;width:148px;min-height:32px;padding:6px 25px 6px 9px;border-radius:6px;font-size:11px;background:transparent;color:var(--ink);text-transform:capitalize}
 .dashboard-job-list{margin:0;padding:0 22px;list-style:none}
 .dashboard-job-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto 36px;align-items:center;gap:11px;min-height:61px;padding:10px 0;border-bottom:1px solid var(--line)}
 .dashboard-job-row:last-child{border-bottom:0}
