@@ -7,6 +7,7 @@ import {Badge,bytes,date,Submit} from './ui'
 import {engineName,engineProfiles} from '../shared/engines'
 import {useRestoreRequests} from './restore-requests'
 import {isBackupPlanSource,isBackupPlanStorage} from './plan-connections'
+import type {ServerPlanIntent} from './server-plan-intent'
 import './forms.css'
 
 const sourceRequirements:Record<string,string>={
@@ -28,7 +29,7 @@ function destinationRequirement(kind:Connection['kind']){
   return 'Use a separate precreated empty database and a dedicated restricted restore role. The original source stays protected.'
 }
 
-export function ConnectionForm({connection,onDone,onReload,connections=[],scopes=[],initialKind,onChanged=()=>{}}:{connection?:Connection;onDone:()=>void;onReload?:()=>Promise<void>;connections?:Connection[];scopes?:readonly string[];initialKind?:Connection['kind'];onChanged?:()=>void|Promise<void>}){
+export function ConnectionForm({connection,onDone,onReload,connections=[],scopes=[],initialKind,serverIntent,onChanged=()=>{}}:{connection?:Connection;serverIntent?:ServerPlanIntent;onDone:(storageId?:string)=>void;onReload?:()=>Promise<void>;connections?:Connection[];scopes?:readonly string[];initialKind?:Connection['kind'];onChanged?:()=>void|Promise<void>}){
   const editing=!!connection,c=connection?.config??{}
   const [kind,setKind]=useState<Connection['kind']>(connection?.kind??initialKind??'postgres')
   const [target,setTarget]=useState(c.restoreTarget===true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[stale,setStale]=useState(false)
@@ -71,7 +72,7 @@ export function ConnectionForm({connection,onDone,onReload,connections=[],scopes
   }
   if(connection&&(kind==='google_drive'||kind==='google_drive_storage'))return <form className="operation-form" onSubmit={renameDrive}><label>Name<input name="name" defaultValue={connection.name} required maxLength={80}/></label><p className="form-hint">Google account, folder and role identify this connection. Add a new Google Drive connection to change them.</p>{error&&<p role="alert">{error}</p>}<Submit busy={busy}>Save name</Submit></form>
   const typePicker=<label>Connection type<select aria-label="Connection type" value={kind} disabled={editing} onChange={event=>{setKind(event.target.value as Connection['kind']);setTarget(false)}}>{engineProfiles.map(profile=><option key={profile.kind} value={profile.kind}>{profile.name}</option>)}<option value="google_drive">Google Drive</option><option value="s3">S3-compatible storage</option></select></label>
-  if(!editing&&kind==='google_drive')return <div className="operation-form connection-form"><div className="form-section">{typePicker}</div><GoogleDriveConnectionForm connections={connections} scopes={scopes} onChanged={onChanged} onDone={onDone}/></div>
+  if(!editing&&kind==='google_drive')return <div className="operation-form connection-form"><div className="form-section">{typePicker}</div><GoogleDriveConnectionForm serverIntent={serverIntent} connections={connections} scopes={scopes} onChanged={onChanged} onDone={onDone}/></div>
   return <form onSubmit={submit} className="operation-form connection-form" aria-busy={busy}><fieldset className="operation-fields" disabled={busy}>
     <div className="form-section">
       {typePicker}
@@ -189,8 +190,8 @@ export function RestoreForm({artifact,connections,actor,onStarted}:{artifact:Art
     </section>
     {!intent?<><label>Restore destination
       <select value={target} disabled={busy} onChange={event=>setTarget(event.target.value)}>
-        <option value="">Choose a separate empty database</option>
-        {targets.map(connection=><option key={connection.id} value={connection.id} disabled={connection.blocked}>{connection.name} · {String(connection.config.database)}{connection.blocked?' · blocked':''}</option>)}
+        <option value="">{artifact.engine==='google_drive'?'Choose a separate empty folder':artifact.engine==='sqlite'?'Choose an empty SQLite file':'Choose a separate empty database'}</option>
+        {targets.map(connection=><option key={connection.id} value={connection.id} disabled={connection.blocked}>{connection.name} · {String(connection.config.folderName??connection.config.database)}{connection.blocked?' · blocked':''}</option>)}
       </select>
     </label>
     {!targets.length&&<div className="inline-info"><Database size={18}/><p>Add a separate {engineName(artifact.engine)} connection marked as a restore destination in <Link to="/$section" params={{section:'connections'}}>Connections</Link>.</p></div>}
@@ -202,7 +203,7 @@ export function RestoreForm({artifact,connections,actor,onStarted}:{artifact:Art
       </dl>
       {(intent.review.warnings?.length??0)>0&&<div className="notice warning"><ShieldAlert size={17}/><div>{intent.review.warnings?.map((warning,index)=><p key={index}>{warning}</p>)}</div></div>}
       <div className="inline-info"><CheckCircle2 size={17}/><p>Preflight passed. Destination identity and safety are checked again at execution.</p></div>
-      <label className="checkbox confirm-restore"><input type="checkbox" checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>Restore this backup into the target database shown above.</label>
+      <label className="checkbox confirm-restore"><input type="checkbox" checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>Restore this backup into the {artifact.engine==='google_drive'?'Drive folder':artifact.engine==='sqlite'?'SQLite file':'target database'} shown above.</label>
       <p className="form-hint">A cancelled or interrupted restore can leave partial data. It is never retried automatically after writes.</p>
     </>}
     {error&&<p className="form-error" role="alert">{error}</p>}

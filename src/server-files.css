@@ -44,7 +44,9 @@
   .sf-plan .actions{grid-column:1/-1}
 }
 
-.sf-plan:target{scroll-margin-top:90px;background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.sf-activity{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:6px;font-size:11px;color:var(--muted)}
+.sf-activity:is(:hover,:focus-visible){color:var(--accent);text-decoration:underline}
+.sf-job:target,.sf-plan:target{scroll-margin-top:90px;background:color-mix(in srgb,var(--accent) 9%,transparent)}
 @container(max-width:480px){
   .sf-finding{grid-template-columns:auto minmax(0,1fr)}
   .sf-finding>:nth-child(3){grid-column:2;justify-self:start}

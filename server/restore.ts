@@ -19,6 +19,49 @@ import {createEngineAdapter,engineKinds} from './engines'
 import {runControl} from './engines/execution'
 import {resourceKey} from './resources'
 import {assertPostgresRestoreVersion} from './engines/postgres-version'
+import {sql,type Transaction} from 'kysely'
+import type {Schema} from './db'
+import {audit} from './agents'
+
+const archiveMismatch=new Set(['CHECKSUM_MISMATCH','ARTIFACT_SIZE_MISMATCH','GOOGLE_DRIVE_FILE_CHANGED','GOOGLE_DRIVE_FILE_TOO_LARGE'])
+const readFailures=new Set([
+  'DISK_SPACE','DISK_CHECK_FAILED','ARTIFACT_UNAVAILABLE','STORAGE_UNAVAILABLE','STORAGE_ACCESS_DENIED',
+  'GOOGLE_DRIVE_UNAVAILABLE','GOOGLE_DRIVE_AUTH_REQUIRED','GOOGLE_OAUTH_FAILED','DRIVE_RECONNECT_REQUIRED',
+  'GOOGLE_DRIVE_NOT_FOUND','DRIVE_ARCHIVE_MOVED'
+])
+
+/** A fresh review may reuse a destination only when this owner can prove no writes began. */
+export async function finishUnwrittenRestore(trx:Transaction<Schema>,id:string,token:string,epoch:string,error:unknown,signal:AbortSignal){
+  if(signal.aborted||!(error instanceof AppError))return false
+  const mismatch=archiveMismatch.has(error.code)
+  if(!mismatch&&!readFailures.has(error.code))return false
+  // Match the claim lock order. A replacement worker quarantines uncertain operations.
+  const owner=await trx.selectFrom('worker_state').select('epoch').where('singleton','=',true).forShare().executeTakeFirst()
+  if(owner?.epoch!==epoch)return false
+  const run=await trx.selectFrom('runs').select(['target_id','artifact_id','phase'])
+    .where('id','=',id).where('execution_token','=',token).where('type','=','restore')
+    .where('attempt','=',1).where('status','=','running').where('cancel_requested','=',false)
+    .where('phase','in',['preflight','downloading','verifying']).forUpdate().executeTakeFirst()
+  if(!run?.target_id||!run.artifact_id||signal.aborted)return false
+  if(mismatch&&run.phase==='preflight')return false
+  const writePhase=await trx.selectFrom('events').select('phase').where('run_id','=',id)
+    .where('phase','in',['restoring','validating-data']).executeTakeFirst()
+  if(writePhase||signal.aborted)return false
+  if(mismatch){
+    // Preserve suspect bytes even after the destination hold is gone.
+    await trx.updateTable('artifacts').set({retention_locked:true,availability:'changed',checked_at:sql<Date>`clock_timestamp()`})
+      .where('id','=',run.artifact_id).where('deletion_state','=','active').returning('id').executeTakeFirstOrThrow()
+    await audit(trx,'worker','backup.integrity.locked',run.artifact_id)
+  }
+  await trx.deleteFrom('target_blocks').where('target_id','=',run.target_id).where('run_id','=',id).returning('run_id').executeTakeFirstOrThrow()
+  const message=error.message+' No target writes began. Reservation released. A new restore review is required.'+(mismatch?' Snapshot locked against deletion.':'')
+  await trx.updateTable('runs').set({status:'failed',phase:'failed',error_code:error.code,error_message:message,finished_at:sql`clock_timestamp()`})
+    .where('id','=',id).where('execution_token','=',token).execute()
+  await trx.insertInto('events').values({run_id:id,phase:'failed',message}).execute()
+  await audit(trx,'worker','restore.target.released.before_write',id)
+  signal.throwIfAborted()
+  return true
+}
 
 /** Read-only review. Worker supplies ownRunId to permit only its own durable target block. */
 export async function inspectRestore(services:Services,artifactId:string,targetId:string,ownRunId?:string){
@@ -79,13 +122,20 @@ export async function executeRestore(services:Services,runId:string,token:string
   signal=AbortSignal.any([signal,session.failureSignal])
   try{
     await phase('downloading','Downloading the trusted artifact into bounded private temporary storage.')
-    const download=await openStoredArchive(db,storage,artifact.object_key,signal)
+    const download=await openStoredArchive(db,storage,artifact.object_key,signal).catch(error=>{
+      if(storage.kind!=='s3'||signal.aborted||error instanceof AppError)throw error
+      const status=error?.$metadata?.httpStatusCode
+      if(status===401||status===403)throw new AppError('STORAGE_ACCESS_DENIED','Storage refused access to the archive.')
+      if(status===404)throw new AppError('ARTIFACT_UNAVAILABLE','The archive could not be found in storage.')
+      if(status===429||status>=500)throw new AppError('STORAGE_UNAVAILABLE','Storage is temporarily unavailable.')
+      throw error
+    })
     const responseLength=download.length,input=download.body
     if(responseLength!==Number(artifact.size)){download.close();throw new AppError('ARTIFACT_SIZE_MISMATCH','Stored archive size differs from its published metadata.')}
     const hash=createHash('sha256');let bytes=0
     const bound=new Transform({transform(chunk:Buffer,_encoding,callback){
       bytes+=chunk.length
-      if(bytes>Number(artifact.size)||bytes>maxArchiveBytes){callback(new AppError('RESOURCE_LIMIT','Downloaded archive exceeded its published size.'));return}
+      if(bytes>Number(artifact.size)||bytes>maxArchiveBytes){callback(new AppError('ARTIFACT_SIZE_MISMATCH','Downloaded archive exceeded its published size.'));return}
       hash.update(chunk);callback(null,chunk)
     }})
     try{await pipeline(input,bound,createWriteStream(file,{flags:'wx',mode:0o600}),{signal})}finally{download.close()}

@@ -1,3 +1,4 @@
+import {dashboardSummary} from './dashboard-summary'
 import {isStorageKind,isSourceKind} from '../shared/connections'
 import {storageClient,openStoredArchive,storedHead,driveClient,assertDriveStorageOutsideSource,type StorageConfig,type S3Secret} from './storage'
 import {GoogleDriveOAuth} from './google-drive/oauth'
@@ -447,11 +448,9 @@ export class Services {
   });return this.job(id)
  }
  async overview(){
-  const [jobs,backups,plans,connections,activityRows,summary,storage]=await Promise.all([this.jobs(),this.artifacts(),this.plans(),this.connections(),
-   sql<{date:string;backup:number;restore:number;failed:number;statusCounts:Record<'queued'|'running'|'cancelling'|'succeeded'|'failed'|'cancelled'|'interrupted',number>}>`SELECT to_char(d.day,'YYYY-MM-DD') AS date, count(r.id) FILTER(WHERE r.type='backup')::integer AS backup,count(r.id) FILTER(WHERE r.type='restore')::integer AS restore,count(r.id) FILTER(WHERE r.status='failed')::integer AS failed,json_build_object('queued',count(r.id) FILTER(WHERE r.status='queued'),'running',count(r.id) FILTER(WHERE r.status='running'),'cancelling',count(r.id) FILTER(WHERE r.status='cancelling'),'succeeded',count(r.id) FILTER(WHERE r.status='succeeded'),'failed',count(r.id) FILTER(WHERE r.status='failed'),'cancelled',count(r.id) FILTER(WHERE r.status='cancelled'),'interrupted',count(r.id) FILTER(WHERE r.status='interrupted')) AS "statusCounts" FROM generate_series((now() AT TIME ZONE 'UTC')::date-13,(now() AT TIME ZONE 'UTC')::date,interval '1 day') d(day) LEFT JOIN runs r ON (r.created_at AT TIME ZONE 'UTC')::date=d.day::date GROUP BY d.day ORDER BY d.day`.execute(this.db),
-   sql<{total:number;succeeded:number;failed:number;cancelled:number;interrupted:number;active:number;statusCounts:Record<'queued'|'running'|'cancelling'|'succeeded'|'failed'|'cancelled'|'interrupted',number>}>`SELECT count(*)::integer AS total,count(*) FILTER(WHERE status='succeeded')::integer AS succeeded,count(*) FILTER(WHERE status='failed')::integer AS failed,count(*) FILTER(WHERE status='cancelled')::integer AS cancelled,count(*) FILTER(WHERE status='interrupted')::integer AS interrupted,count(*) FILTER(WHERE status IN ('queued','running','cancelling'))::integer AS active,json_build_object('queued',count(*) FILTER(WHERE status='queued'),'running',count(*) FILTER(WHERE status='running'),'cancelling',count(*) FILTER(WHERE status='cancelling'),'succeeded',count(*) FILTER(WHERE status='succeeded'),'failed',count(*) FILTER(WHERE status='failed'),'cancelled',count(*) FILTER(WHERE status='cancelled'),'interrupted',count(*) FILTER(WHERE status='interrupted')) AS "statusCounts" FROM runs WHERE created_at>=now()-interval '30 days'`.execute(this.db),
-   sql<{bytes:string;count:number}>`SELECT coalesce(sum(size),0)::text AS bytes,count(*)::integer AS count FROM artifacts WHERE deletion_state<>'deleted'`.execute(this.db)])
-  const activity=activityRows.rows
-  return {jobs,backups,plans,connections,serverTime:new Date().toISOString(),activity,activityWindow:{from:activity[0]?.date??'',to:activity.at(-1)?.date??'',timezone:'UTC' as const},jobSummary:{...summary.rows[0],windowDays:30,scope:'all installation jobs'},storageSummary:{...storage.rows[0],scope:'retained artifact records; pending deletion is unconfirmed'}}
+  const [jobs,backups,plans,connections,summary]=await Promise.all([
+   this.jobs(),this.artifacts(),this.plans(),this.connections(),dashboardSummary(this.db)
+  ])
+  return {jobs,backups,plans,connections,serverTime:new Date().toISOString(),...summary}
  }
 }

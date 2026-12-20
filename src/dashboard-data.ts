@@ -14,13 +14,13 @@ export function activityDays(data:Overview,jobs:Job[]){
 
 export function activityScale(maximum:number){
   const rough=Math.max(1,maximum)/4,magnitude=10**Math.floor(Math.log10(rough)),fraction=rough/magnitude
-  const step=Math.max(1,(fraction<=1?1:fraction<=2?2:fraction<=2.5?2.5:fraction<=5?5:10)*magnitude)
+  const step=Math.ceil((fraction<=1?1:fraction<=2?2:fraction<=2.5?2.5:fraction<=5?5:10)*magnitude)
   return {maximum:step*4,ticks:[4,3,2,1,0].map(value=>value*step)}
 }
 
 export function recentStorage(data:Overview){
   const retained=data.backups.filter(backup=>backup.deletion_state!=='deleted')
-  const rows=data.connections.filter(connection=>isStorageKind(connection.kind)).map(connection=>({connection,size:retained.filter(backup=>backup.storage_id===connection.id).reduce((sum,backup)=>sum+BigInt(backup.size),0n)}))
+  const rows=data.connections.filter(connection=>isStorageKind(connection.kind)).map(connection=>({connection,size:data.storageSummary?.byVolume?BigInt(data.storageSummary.byVolume[connection.id]??0):retained.filter(backup=>backup.storage_id===connection.id).reduce((sum,backup)=>sum+BigInt(backup.size),0n)}))
   const total=rows.reduce((sum,row)=>sum+row.size,0n)
   return {rows,total,share:(size:bigint)=>total?Number(size*10000n/total)/100:0}
 }

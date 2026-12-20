@@ -142,7 +142,9 @@ async function enqueue(db:DB,plan:string,k:string,due:Date|null=null,skip:string
 
 export async function scheduleFiles(db:DB){
  await sql`UPDATE file_jobs SET status=CASE WHEN status='queued' THEN 'failed' ELSE 'interrupted' END,
-  error_code=CASE WHEN status='queued' THEN 'WORKER_TIMEOUT' ELSE 'LEASE_EXPIRED' END,finished_at=clock_timestamp(),lease_hash=NULL
+  error_code=CASE WHEN status<>'queued' THEN 'LEASE_EXPIRED'
+   WHEN expires_at>=created_at+interval '168 hours' THEN 'QUEUE_TIMEOUT'
+   ELSE 'WORKER_TIMEOUT' END,finished_at=clock_timestamp(),lease_hash=NULL
   WHERE status IN ('queued','running','uploading') AND expires_at<=clock_timestamp()`.execute(db)
  await db.transaction().execute(async trx=>{
   const plans=await sql<{id:string;cron:string;timezone:string;next_due:Date}>`SELECT id,cron,timezone,next_due FROM file_plans
@@ -389,6 +391,12 @@ export async function workerRequest(db:DB,request:Request,action:string){
     WHERE ${active(worker,l)} AND j.status IN ('running','uploading') RETURNING j.id`.execute(trx)
    if(!updated.rows.length)throw lost()
    await sql`UPDATE file_workers SET heartbeat_at=clock_timestamp() WHERE id=${worker}`.execute(trx)
+   // A healthy worker cannot poll for another job during a capture or upload.
+   // Preserve its queue without reviving expired work or extending another lease.
+   await sql`UPDATE file_jobs j SET expires_at=LEAST(j.created_at+interval '168 hours',statement_timestamp()+interval '10 minutes')
+    FROM file_plans p WHERE j.plan_id=p.id AND p.worker_id=${worker} AND j.status='queued'
+    AND j.expires_at>clock_timestamp() AND j.expires_at<statement_timestamp()+interval '5 minutes'
+    AND j.expires_at<j.created_at+interval '168 hours'`.execute(trx)
   }else if(action==='fail'){
    const l=parse(failure,body)
    const updated=await sql`UPDATE file_jobs j SET status='failed',finished_at=clock_timestamp(),error_code=${l.code},lease_hash=NULL

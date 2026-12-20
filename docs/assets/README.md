@@ -4,7 +4,7 @@
 
 ## Dashboard
 
-Check your latest jobs, compare storage use and spot gaps in the last 14 days of activity.
+See which schedules need attention, how many sources have a tested restore and how much space your database, Drive and server backups use.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="dashboard-dark.png">
@@ -26,7 +26,7 @@ Review what a Linux worker can see. Choose a detected engine to set up a connect
 
 ## Recovery Center
 
-Search across database snapshots, Drive exports, server folders and disk images. Open a copy to review its destination or download an offline recovery kit.
+Search across database snapshots, Drive exports, server folders and disk images. Check a page of database and Drive snapshots for availability, or open a server archive to download its offline recovery kit.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="catalog-dark.png">
@@ -37,6 +37,6 @@ Search across database snapshots, Drive exports, server folders and disk images.
 
 ## About these screenshots
 
-The [capture run](https://github.com/grootbro/steelkeep/actions/runs/50657290105) used the compiled app at [54ae389](https://github.com/grootbro/steelkeep/commit/54ae389ea9d16f5fbe173bc65ed48add874b5ca6) with generated records in a disposable PostgreSQL database. All names, sizes and job outcomes are examples. For a tested restore, see the [PostgreSQL recovery proof](../google-drive.md#postgresql-recovery-proof).
+The [capture run](https://github.com/grootbro/steelkeep/actions/runs/50668486219) used the compiled app at [22d19e9](https://github.com/grootbro/steelkeep/commit/22d19e90dc0ebe419a0d37debd680b37e0336a42) with generated records in a disposable PostgreSQL database. All names, sizes and job outcomes are examples. For a tested restore, see the [PostgreSQL recovery proof](../google-drive.md#postgresql-recovery-proof).
 
-The [poster workflow](https://github.com/grootbro/steelkeep/actions/runs/50664778471) renders the [1600 × 960 cover](readme-poster.png) with Inter, the [original logo](../../public/brandassets) and a proportional crop of the dark dashboard.
+The [poster workflow](../../.github/workflows/readme-preview.yml) renders the [1600 × 960 cover](readme-poster.png) with Inter, the [original logo](../../public/brandassets) and a proportional crop of the dark dashboard.

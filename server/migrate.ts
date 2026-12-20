@@ -205,6 +205,37 @@ try {
       await sql`ALTER TABLE file_workers ADD COLUMN discovery jsonb`.execute(trx)
       await sql`INSERT INTO steelkeep_migrations(version) VALUES(19)`.execute(trx)
     }
+    if(!versions.has(20)){
+      // File jobs never have a runs row. Keep one durable handoff per job and
+      // channel, including scheduler skips that are inserted already terminal.
+      await sql`ALTER TABLE notification_deliveries ADD COLUMN file_job_id uuid REFERENCES file_jobs(id)`.execute(trx)
+      await sql`CREATE UNIQUE INDEX notification_file_job_once ON notification_deliveries(channel_id,file_job_id)
+        WHERE file_job_id IS NOT NULL`.execute(trx)
+      await sql`CREATE FUNCTION steelkeep_queue_file_notifications() RETURNS trigger LANGUAGE plpgsql AS $$
+      DECLARE terminal_event text; outcome text; due_utc text; plan_name text; detail text;
+      BEGIN
+        IF NEW.status NOT IN ('succeeded','failed','interrupted','skipped') THEN RETURN NEW; END IF;
+        IF TG_OP='UPDATE' AND OLD.status IN ('succeeded','failed','interrupted','skipped') THEN RETURN NEW; END IF;
+        terminal_event:=CASE WHEN NEW.status='succeeded' THEN 'success' ELSE 'failure' END;
+        outcome:=CASE WHEN NEW.status='skipped' AND NEW.error_code='MISSED_SLOT' THEN 'skipped_missed'
+          WHEN NEW.status='skipped' AND NEW.error_code='OVERLAP' THEN 'skipped_overlap' ELSE NEW.status END;
+        due_utc:=to_char(NEW.due_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+        SELECT left(regexp_replace(name,'[^[:alnum:] _-]+',' ','g'),80) INTO plan_name FROM file_plans WHERE id=NEW.plan_id;
+        detail:=concat_ws(chr(10),'Plan: '||plan_name,'Plan ID: '||NEW.plan_id,'Due: '||due_utc,
+          'Server job: '||NEW.id,'Status: '||NEW.status,'Reason: '||NEW.error_code);
+        INSERT INTO notification_deliveries(id,channel_id,channel_revision,channel_name,kind,file_job_id,event,payload,status,next_attempt_at)
+        SELECT gen_random_uuid(),c.id,c.revision,c.name,c.kind,NEW.id,terminal_event,
+          jsonb_build_object('title','steelkeep: server backup '||NEW.status,'text',detail,'operation','server_backup',
+            'status',outcome,'runId',NULL,'fileJobId',NEW.id,'planId',NEW.plan_id,'dueAt',due_utc,
+            'errorCode',NEW.error_code,'timestamp',clock_timestamp()),'queued',clock_timestamp()
+        FROM notification_channels c WHERE c.enabled AND c.deleted_at IS NULL AND c.events->>terminal_event='true'
+        ON CONFLICT(channel_id,file_job_id) WHERE file_job_id IS NOT NULL DO NOTHING;
+        RETURN NEW;
+      END $$`.execute(trx)
+      await sql`CREATE TRIGGER steelkeep_file_notifications AFTER INSERT OR UPDATE OF status ON file_jobs
+        FOR EACH ROW EXECUTE FUNCTION steelkeep_queue_file_notifications()`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(20)`.execute(trx)
+    }
   })
   console.log('Steelkeep metadata schema ready')
 } finally { await db.destroy() }

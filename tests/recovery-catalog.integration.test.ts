@@ -4,6 +4,7 @@ import {sql} from 'kysely'
 import {createApp} from '../server/app'
 import {config} from '../server/config'
 import {connectDb} from '../server/db'
+import {dashboardSummary} from '../server/dashboard-summary'
 import {recoveryCatalog} from '../server/recovery-catalog'
 import {Services} from '../server/services'
 
@@ -14,7 +15,7 @@ test('REST and MCP list retained snapshots and published file archives on the sa
  const connection=connectDb()
  try{
   await connection.db.connection().execute(async db=>{
-   for(const name of ['connections','artifacts','file_workers','file_plans','file_jobs']){
+   for(const name of ['connections','artifacts','runs','file_workers','file_plans','file_jobs']){
     await sql`CREATE TEMP TABLE ${sql.table(name)} (LIKE public.${sql.table(name)} INCLUDING ALL)`.execute(db)
    }
    await sql`SET TIME ZONE 'Asia/Bangkok'`.execute(db)
@@ -27,6 +28,7 @@ test('REST and MCP list retained snapshots and published file archives on the sa
     expect((await get('?'+filter)).status).toBe(422)
    }
    expect(await recoveryCatalog(db)).toEqual({total:0,offset:0,rows:[]})
+   expect((await dashboardSummary(db)).storageSummary).toMatchObject({count:0,bytes:'0',byVolume:{},verified:0,sources:0,servers:0})
    const source=randomUUID(),drive=randomUUID(),storage=randomUUID(),worker=randomUUID()
    const database=randomUUID(),snapshot=randomUUID(),folder=randomUUID(),image=randomUUID()
    const legacy=randomUUID(),multipart=randomUUID(),disk=randomUUID()
@@ -83,6 +85,47 @@ test('REST and MCP list retained snapshots and published file archives on the sa
    const text=await rpc.text()
    const result=JSON.parse(text.startsWith('{')?text:text.split('\n').find(line=>line.startsWith('data:'))!.slice(5))
    expect(result.result.structuredContent.data).toEqual(filtered)
+
+   // Activity uses creation time. Freeze now() across the midnight boundary and
+   // place jobs on the previous UTC day, already today in the session timezone.
+   await db.transaction().execute(async trx=>{
+    const s3=randomUUID(),upload=randomUUID(),skip=randomUUID()
+    const stamp=(await sql<{stamp:Date}>`SELECT date_trunc('day',now(),'UTC')-interval '30 minutes' AS stamp`.execute(trx)).rows[0].stamp
+    await sql`INSERT INTO connections(id,name,kind,config,secret) VALUES
+     (${s3},'Secondary','s3','{}','private-bucket'),
+     (gen_random_uuid(),'Unused target','postgres','{"restoreTarget":true}','private-target')`.execute(trx)
+    await sql`UPDATE artifacts SET storage_id=${s3} WHERE id=${database}`.execute(trx)
+    // Retained copies outside the chart window still contribute bytes.
+    await sql`UPDATE file_jobs SET created_at=now()-interval '31 days'`.execute(trx)
+    await sql`UPDATE file_jobs SET created_at=${stamp} WHERE id=${multipart} OR status='failed'`.execute(trx)
+    await sql`INSERT INTO file_jobs(id,plan_id,request_key,status,created_at,error_code) VALUES
+     (${upload},${image},'busy','uploading',${stamp},NULL),
+     (${skip},${folder},'missed','skipped',${stamp},'MISSED_SLOT'),
+     (gen_random_uuid(),${folder},'lost','interrupted',now()-interval '20 days','LEASE_EXPIRED')`.execute(trx)
+    await sql`UPDATE file_jobs SET format='disk-image' WHERE id=${upload}`.execute(trx)
+    const proof={status:'passed',passed:true,restore:'completed',integrity:'sha256-matched'}
+    await sql`INSERT INTO runs(id,type,status,idempotency_key,source_id,storage_id,artifact_id,created_at,finished_at,validation) VALUES
+     (gen_random_uuid(),'backup','succeeded','backup',${drive},${storage},${snapshot},${stamp},${stamp},NULL),
+     (gen_random_uuid(),'restore','succeeded','checked',${drive},${storage},${snapshot},${stamp},${stamp},${JSON.stringify(proof)}::jsonb),
+     (gen_random_uuid(),'restore','succeeded','again',${drive},${storage},${snapshot},now()-interval '20 days',now(),${JSON.stringify(proof)}::jsonb),
+     (gen_random_uuid(),'restore','succeeded','partial',${source},${s3},${database},${stamp},${stamp},'{"passed":true}')`.execute(trx)
+    const report=await dashboardSummary(trx),catalog=await recoveryCatalog(trx)
+    expect(catalog.total).toBe(5)
+    expect(report.storageSummary).toMatchObject({
+     count:catalog.total,bytes:String(catalog.rows.reduce((sum,r)=>sum+r.size,0)),servers:3,sources:2,verified:1,
+     byVolume:{[s3]:'13',[storage]:String(14+20+21+4294967296)}
+    })
+    expect(report.activity).toHaveLength(14)
+    expect(report.activity.at(-2)).toMatchObject({date:stamp.toISOString().slice(0,10),backup:5,restore:2,failed:1,
+     statusCounts:{failed:1,succeeded:4,skipped:1,running:1}})
+    expect(report.activity.at(-1)).toMatchObject({backup:0,restore:0,statusCounts:{running:0,succeeded:0}})
+    expect(report.jobSummary).toMatchObject({total:9,active:1,failed:1,interrupted:1,succeeded:5,windowDays:30,
+     statusCounts:{skipped:1,running:1,failed:1,interrupted:1,succeeded:5}})
+    expect(report.serverJobs.find(j=>j.id===upload)).toMatchObject({kind:'image',status:'uploading',created_at:stamp.toISOString()})
+    expect(report.serverJobs.find(j=>j.id===skip)).toMatchObject({kind:'folder',status:'skipped',errorCode:'MISSED_SLOT'})
+    await sql`UPDATE artifacts SET deletion_state='deleted' WHERE id=${snapshot}`.execute(trx)
+    expect((await dashboardSummary(trx)).storageSummary).toMatchObject({count:4,verified:0})
+   })
 
    const ties=await sql<{id:string}>`INSERT INTO artifacts(id,run_id,source_id,storage_id,object_key,size,sha256,engine,server_version,tool_version,created_at)
     SELECT gen_random_uuid(),gen_random_uuid(),${source},${storage},'tie-'||n,42,repeat('3',64),'postgres','17','17','2024-03-02 00:00:00Z'

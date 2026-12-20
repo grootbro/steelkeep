@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react'
+import {useEffect,useRef,useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 import {ArrowUpRight,Check,ChevronRight,Cloud,Copy,Database,Download,Folder,HardDrive,History,Search,X} from 'lucide-react'
 import type {RecoveryCatalog} from '../server/recovery-catalog'
@@ -6,6 +6,8 @@ import {engineName} from '../shared/engines'
 import {api,type Artifact,type ArtifactCheck} from './state'
 import {RecoveryHolds} from './recovery-holds'
 import {Badge,bytes,date,Empty,Modal} from './ui'
+import {restoreEvidence} from './restore-evidence'
+import {Link} from '@tanstack/react-router'
 import './recovery-center.css'
 
 type Point=RecoveryCatalog['rows'][number]
@@ -15,6 +17,7 @@ const archived=(p:Point)=>p.kind==='image'||p.kind==='folder'
 const utc=(v:string)=>new Date(v).toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'UTC'})
 
 export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onJob:(id:string)=>void;onChanged:()=>void}){
+ const [batch,setBatch]=useState<Point[]|null>(null)
  const [kind,setKind]=useState(''),[day,setDay]=useState(''),[text,setText]=useState(''),[search,setSearch]=useState('')
  const [source,setSource]=useState<Point|null>(null),[offset,setOffset]=useState(0),[selected,setSelected]=useState<Point|null>(null)
  useEffect(()=>{const timer=setTimeout(()=>{setSearch(text.trim());setOffset(0)},250);return ()=>clearTimeout(timer)},[text])
@@ -25,13 +28,16 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
  if(search)params.set('search',search)
  const path='/recovery/catalog?'+params.toString()
  const list=useQuery({queryKey:['recovery-catalog',actor,path],queryFn:()=>api<RecoveryCatalog>(path),retry:false})
- const data=list.data
+ const data=list.data,eligible=data?.rows.filter(p=>!archived(p))??[]
  function reset(){setOffset(0);setSource(null);setText('');setSearch('');setDay('');setKind('')}
  return <>
   <RecoveryHolds onSelectJob={onJob}/>
   <section className="panel rc-panel" aria-label="Recovery points">
    <div className="panel-heading"><div><h2>Recovery points</h2><p>Select a copy to check its details and choose where to recover it.</p></div>
-    {data&&<span className="rc-count" aria-live="polite">{data.total} {data.total===1?'copy':'copies'}</span>}
+    <div className="actions rc-tools">
+     {data&&<span className="rc-count" aria-live="polite">{data.total} {data.total===1?'copy':'copies'}</span>}
+     {eligible.length>1&&<button type="button" className="secondary small" disabled={list.isFetching||!!list.error||text.trim()!==search} onClick={()=>setBatch(eligible)}>Check page</button>}
+    </div>
    </div>
    <div className="rc-filters">
     <label className="rc-search"><Search size={16}/><input type="search" value={text} maxLength={100} aria-label="Search recovery points" placeholder="Search source, storage or SHA-256" onChange={e=>setText(e.target.value)}/></label>
@@ -46,7 +52,7 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
     !data?<p className="panel-empty" role="status">Loading recovery points…</p>:!data.rows.length?
      <Empty icon={<History size={22}/>} heading={kind||text||day||offset||source?'No matching copies':'No recovery points yet'} action={kind||text||day||offset||source?<button className="secondary" onClick={reset}>Show all copies</button>:undefined}>Retained snapshots and completed server archives appear here.</Empty>:
      <>
-      <div className="rc-grid rc-head" aria-hidden="true"><span>Source</span><span>Saved · UTC</span><span>Storage</span><span>Size</span><span>Record</span><span/></div>
+      <div className="rc-grid rc-head" aria-hidden="true"><span>Source</span><span>Saved · UTC</span><span>Storage</span><span>Size</span><span>Storage state</span><span/></div>
       {data.rows.map(point=>{
        const Icon=types[point.kind][1]
        return <button key={point.kind+point.id} className="rc-grid rc-row" onClick={()=>setSelected(point)}>
@@ -66,13 +72,56 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
       </div>
      </>}
   </section>
+  {batch&&<CheckPage points={batch} onChanged={onChanged} close={()=>setBatch(null)}/>}
   {selected&&<Modal title={archived(selected)?'Recover on another server':'Review recovery point'} onClose={()=>setSelected(null)}>
-    <PointDetails point={selected} actor={actor} canRestore={canRestore} onChanged={onChanged} onRestore={a=>{setSelected(null);onRestore(a)}} onHistory={()=>{reset();setSource(selected);setSelected(null)}}/>
+    <PointDetails point={selected} actor={actor} canRestore={canRestore} onChanged={onChanged} onJob={id=>{setSelected(null);onJob(id)}} onRestore={a=>{setSelected(null);onRestore(a)}} onHistory={()=>{reset();setSource(selected);setSelected(null)}}/>
   </Modal>}
  </>
 }
 
-function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory}:{point:Point;actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onChanged:()=>void;onHistory:()=>void}){
+function CheckPage({points,onChanged,close}:{points:Point[];onChanged:()=>void;close:()=>void}){
+ const stopped=useRef(false)
+ const [started,setStarted]=useState(false)
+ const [results,setResults]=useState<string[]>([])
+ useEffect(()=>()=>{stopped.current=true},[])
+ const complete=results.length===points.length
+ async function check(){
+   if(started)return
+   stopped.current=false
+   setStarted(true)
+   try{
+     for(const point of points){
+       if(stopped.current)break
+       let label:string
+       try{
+         const result=await api<ArtifactCheck>('/backups/'+point.id+'/check',{})
+         label=result.stale?'Stale result':result.availability
+       }catch(error){
+         label='Check failed'
+         if(error instanceof Error&&'status' in error&&[401,403].includes(Number(error.status)))stopped.current=true
+       }
+       setResults(previous=>[...previous,label])
+     }
+   }finally{onChanged()}
+ }
+ function dismiss(){stopped.current=true;close()}
+ return <Modal title="Check storage on this page" onClose={dismiss}>
+   <div className="rc-details">
+    <p>Check metadata for {points.length} database and Drive snapshots, one at a time. Server archives are excluded. This does not download or restore the data.</p>
+    <ul className="rc-checks">{points.map((p,i)=><li key={p.id}>
+      <span>{p.name}<small>{utc(p.createdAt)} UTC · {p.storage}</small></span>
+      <Badge status={results[i]??(started&&!stopped.current&&i===results.length?'checking':'pending')}/>
+    </li>)}</ul>
+    {started&&<p role="status">{results.length} of {points.length} checked · {results.filter(r=>r==='present').length} present{stopped.current&&!complete?' · Stopped':''}</p>}
+    <div className="actions">
+      {!started&&<button className="primary" onClick={()=>void check()}>Check {points.length} snapshots</button>}
+      <button className="secondary" onClick={dismiss}>{started&&!complete&&!stopped.current?'Stop after current check':'Close'}</button>
+    </div>
+   </div>
+ </Modal>
+}
+
+function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory,onJob}:{onJob:(id:string)=>void;point:Point;actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onChanged:()=>void;onHistory:()=>void}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState<ArtifactCheck>()
  const snapshot=useQuery({queryKey:['artifact',actor,p.id],queryFn:()=>api<Artifact>('/backups/'+p.id),enabled:!archived(p),retry:false})
  async function check(){
@@ -81,6 +130,8 @@ function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory}:{
   catch(e){setError((e as Error).message)}finally{setBusy(false)}
  }
  const a=snapshot.data
+ const last=a?.last_restore
+ const evidence=restoreEvidence(last)
  return <div className="rc-details">
   <div><h3>{p.name}</h3><p>{format(p)} · {utc(p.createdAt)} UTC · {bytes(p.size)}</p><p>Stored in {p.storage}</p></div>
   <button className="rc-history" onClick={onHistory}><History size={14}/>All copies of this source</button>
@@ -90,7 +141,14 @@ function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory}:{
   {archived(p)?<ServerRecovery point={p}/>:<>
    {snapshot.error?<p className="form-error" role="alert">{snapshot.error.message}</p>:!a?<p role="status">Loading snapshot…</p>:<>
     <p>Recorded availability · <strong>{a.availability}</strong>{a.checked_at?' · '+date(a.checked_at):' · No check recorded'}</p>
-    <p>{a.last_restore?.validation?.passed===true?'Last restore passed validation.':'No passing validation recorded for the last restore.'} A storage check only verifies object metadata.</p>
+    <section className="rc-evidence" aria-label="Recovery evidence">
+     <div><span>Backup</span><button className="rc-history" onClick={()=>onJob(a.run_id)}>View backup job<ChevronRight size={14}/></button></div>
+     <div><span>Last restore</span>{last?<Badge status={last.status}/>:<span>Never attempted</span>}</div>
+     {last&&<div><span>Data validation</span><Badge status={evidence.validation}/></div>}
+     {evidence.confirmed&&<p className="rc-confirmed">Restore completed with matching SHA-256 and validated data.</p>}
+     {last&&!evidence.confirmed&&<p>Recovery is unconfirmed. Review the job and its destination before proceeding.</p>}
+    </section>
+    <p>Check storage verifies object metadata only.</p>
     {result&&<p role="status">{result.message}</p>}
     {error&&<p className="form-error" role="alert">{error}</p>}
     {a.deletion_state&&a.deletion_state!=='active'?<p role="alert">This snapshot is reserved for cleanup.</p>:
@@ -110,6 +168,8 @@ function ServerRecovery({point:p}:{point:Point}){
   try{(await import('./recovery-kit')).recoveryKit(p);setError('')}catch(e){setError((e as Error).message)}
  }
  return <>
+  <Link className="rc-history" to="/$section" params={{section:'servers'}} hash={'plan-'+p.sourceId}>View server plan<ChevronRight size={14}/></Link>
+  <p>Published means the upload completed. Check that the archive and all its parts are still available in Drive.</p>
   <ol>
    <li>Save the original <a href={'https://drive.google.com/open?id='+encodeURIComponent(p.fileId!)} target="_blank" rel="noreferrer">{multi?'manifest.json':'archive.tar'} <ArrowUpRight size={12}/></a> from Drive. Check the hashes above against your independent record.</li>
    <li>Use a private directory on an isolated Linux host with Python 3.10+, {image?'age and zstd':'Restic'}. Allow space for staging, restored data and 8 GiB free. Keep the {image?'age identity':'original password'} in a private file.</li>

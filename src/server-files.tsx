@@ -8,15 +8,15 @@ import {api,ApiError,type Connection} from './state'
 import {readPendingBackups,writePendingBackups,type PendingBackups} from './pending-backups'
 import {planTime} from './plan-connections'
 import {Badge,bytes,date,Empty,Modal,Submit} from './ui'
+import type {FolderChoice,ServerPlanReview} from './server-plan-intent'
 import './server-files.css'
 
 type Worker={id:string;name:string;roots:string[];status:'online'|'offline'|'revoked';heartbeatAt:string|null;version:string|null;discovery?:Discovery|null}
-type FolderChoice={workerId:string;root:string}
-type OpenConnection=(kind:Connection['kind'])=>void
+type OpenConnection=(kind:Connection['kind'],choice?:FolderChoice)=>void
 type FilePlan={id:string;name:string;workerId:string;root:string;storageId:string;cron:string|null;timezone:string;enabled:boolean;nextDue:string|null}
 type FileJob={id:string;format:'restic-tar'|'disk-image'|null;manifestSha256:string|null;partCount:number;uploadedBytes:number;planId:string;status:'queued'|'running'|'uploading'|'succeeded'|'failed'|'interrupted'|'skipped';createdAt:string;finishedAt:string|null;dueAt:string|null;sha256:string|null;size:number|null;fileId:string|null;errorCode:string|null}
 type FileOverview={owner:boolean;workers:Worker[];plans:FilePlan[];jobs:FileJob[]}
-type Editor={kind:'worker'}|{kind:'plan';plan?:FilePlan;choice?:FolderChoice}|{kind:'archive';job:FileJob}
+type Editor={kind:'worker'}|{kind:'plan';plan?:FilePlan;choice?:FolderChoice&{storageId?:string}}|{kind:'archive';job:FileJob}
 const base='/server-files',guide='https://github.com/grootbro/steelkeep/blob/main/docs/server-file-recovery.md'
 const imageGuide='https://github.com/grootbro/steelkeep/blob/main/docs/disk-images.md'
 const imageWorker=(w?:Worker)=>w?.version==='2-image'
@@ -26,7 +26,7 @@ const confirmed=(error:unknown)=>error instanceof ApiError&&error.status>=400&&e
 const message=(error:unknown)=>error instanceof Error?error.message:'Request failed.'
 const canRecover=(job:FileJob)=>job.status==='succeeded'&&!!job.fileId&&!!job.sha256&&/^[0-9a-f]{64}$/i.test(job.sha256)
 
-export function ServerFiles({actor,connections,canConfigure,canRun,onConnection}:{actor:string;connections:Connection[];canConfigure:boolean;canRun:boolean;onConnection:OpenConnection}){
+export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,review,onReviewed,loadingConnections}:{review?:ServerPlanReview;onReviewed:()=>void;loadingConnections:boolean;actor:string;connections:Connection[];canConfigure:boolean;canRun:boolean;onConnection:OpenConnection}){
   const [editor,setEditor]=useState<Editor|null>(null)
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState('')
   const query=useQuery({
@@ -38,12 +38,25 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection}
   const pending=useQuery({queryKey:['pending-file-backups',actor],queryFn:()=>readPendingBackups(window.sessionStorage,pendingActor),enabled:canRun,staleTime:Infinity})
   const data=query.data
   const hash=useLocation({select:location=>location.hash.replace(/^#/,'')})
-  const target=data?.plans.find(plan=>'plan-'+plan.id===hash)?.id
+  const target=data?.plans.some(plan=>'plan-'+plan.id===hash)||data?.jobs.some(job=>'server-job-'+job.id===hash)?hash:null
   useEffect(()=>{
     if(!target)return
-    const frame=requestAnimationFrame(()=>document.getElementById('plan-'+target)?.scrollIntoView({block:'center'}))
+    const frame=requestAnimationFrame(()=>document.getElementById(target)?.scrollIntoView({block:'center'}))
     return ()=>cancelAnimationFrame(frame)
   },[target])
+  useEffect(()=>{
+    if(!review||!canConfigure||loadingConnections||query.isFetching||!data||query.error||editor)return
+    const worker=data.workers.find(item=>item.id===review.workerId)
+    const store=connections.find(item=>item.id===review.storageId)
+    onReviewed()
+    if(!worker||worker.status!=='online'||imageWorker(worker)||!worker.roots.includes(review.root)||databaseFolder(worker,review.root)){
+      setNotice('Storage saved. Check that the worker is online and still offers this folder before creating a plan.')
+    }else if(store?.kind!=='google_drive_storage'||store.config.readOnly||store.config.readOnlyRecovery){
+      setNotice('Storage saved. Refresh the workspace to check storage access before creating a plan.')
+    }else if(data.plans.some(p=>p.workerId===review.workerId&&p.root===review.root&&p.storageId===review.storageId)){
+      setNotice('A plan already exists for this folder and storage. Review it under Server backup plans.')
+    }else setEditor({kind:'plan',choice:review})
+  },[review,canConfigure,loadingConnections,query.isFetching,data,query.error,editor,connections,onReviewed])
   if(query.error&&(!data||query.error instanceof ApiError&&[401,403,404].includes(query.error.status)))return <div className="notice error" role="alert">{query.error.message}<button className="secondary small" onClick={()=>void query.refetch()}>Retry</button></div>
   if(!data)return <p className="panel-empty" role="status">Loading servers…</p>
   const {workers,plans,jobs}=data
@@ -111,12 +124,14 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection}
       {plans.length?<ul className="sf-list">{plans.map(plan=>{
         const worker=workers.find(w=>w.id===plan.workerId),storage=connections.find(c=>c.id===plan.storageId)
         const blocked=worker?.status!=='online'?'Worker '+(worker?.status??'unavailable'):!worker.roots.includes(plan.root)?'Source unavailable':databaseFolder(worker,plan.root)?'Database files detected. Use a database connection.':!storage?'Storage unavailable':''
+        const latest=jobs.find(j=>j.planId===plan.id)
         const running=jobs.find(j=>j.planId===plan.id&&active(j)),recover=!!pending.data?.[plan.id]
         return <li className="sf-plan" id={'plan-'+plan.id} key={plan.id}>
           <div className="sf-name"><span className="connection-icon blue">{imageWorker(worker)?<HardDrive size={18}/>:<Folder size={18}/>} </span><div><strong>{plan.name}</strong><small>{worker?.name??'Unknown worker'} / {plan.root} → {storage?.name??'Unknown storage'}</small></div></div>
           <div><div className="sf-label">{!plan.enabled&&<Badge status="paused"/>}{plan.cron?<code>{plan.cron}</code>:'Manual only'}</div>
             {plan.cron&&<small>{plan.enabled&&plan.nextDue?'Next '+planTime(plan.nextDue,plan.timezone)+' · ':''}{plan.timezone}</small>}
             {blocked&&<small className="sf-warning">{blocked}</small>}
+            {latest&&<a className="sf-activity" href={'#server-job-'+latest.id}>Latest <Badge status={latest.status}/><span>{date(latest.finishedAt??latest.createdAt)}</span></a>}
           </div>
           <div className="actions">
             {canConfigure&&!imageWorker(worker)&&<button className="secondary small" disabled={busy||!worker||worker.status==='revoked'} onClick={()=>setEditor({kind:'plan',plan})}><Clock size={14}/>Schedule</button>}
@@ -127,7 +142,7 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection}
     </section>
     <section className="panel">
       <div className="panel-heading"><div><h2>Server backup history</h2><p>Latest 100 jobs · Archive checks and offline recovery</p></div><Archive size={18}/></div>
-      {jobs.length?<ul className="sf-list">{jobs.map(job=><li className="sf-job" key={job.id}>
+      {jobs.length?<ul className="sf-list">{jobs.map(job=><li className="sf-job" key={job.id} id={'server-job-'+job.id} tabIndex={-1}>
         <div><strong>{plans.find(p=>p.id===job.planId)?.name??job.planId}</strong><small>{job.dueAt?'Scheduled '+date(job.dueAt):'Manual · '+date(job.createdAt)} · {job.id.slice(0,8)}</small></div>
         <div><Badge status={job.status}/>{job.errorCode&&<small className="sf-warning">{job.errorCode}</small>}</div>
         <div>{(job.size!==null||job.uploadedBytes>0)&&<span className="numeric">{bytes(job.size??job.uploadedBytes)}</span>}
@@ -183,7 +198,7 @@ function DiscoveryReport({worker,plans,hasStorage,stale,canConfigure,busy,onConn
           {database?<Link className="sf-guide" to="/$section" params={{section:'connections'}}>View connections</Link>:
             existing.length?<div className="sf-plan-links">{existing.map(p=><Link className="sf-guide" key={p.id} to="/$section" params={{section:'servers'}} hash={'plan-'+p.id}>{p.name}{!p.enabled?' · Paused':!p.cron?' · Manual':''}</Link>)}</div>:
             canConfigure&&(hasStorage?<button className="secondary small" disabled={offline||busy} aria-label={'Review plan for '+root} onClick={()=>onPlan({workerId:worker.id,root})}>Review plan</button>:
-              <button className="secondary small" disabled={offline||busy} onClick={()=>onConnection('google_drive')}>Connect Drive</button>)}
+              <button className="secondary small" disabled={offline||busy} onClick={()=>onConnection('google_drive',{workerId:worker.id,root})}>Connect Drive</button>)}
         </div>
       })}
     </>}
@@ -223,9 +238,9 @@ function Enroll({busy,setBusy,close,reload}:FormActions&{close:()=>void}){
   </form>
 }
 
-function PlanForm({plan,choice,devices,stores,busy,setBusy,done,reload}:FormActions&{plan?:FilePlan;choice?:FolderChoice;devices:Worker[];stores:Connection[];done:()=>void}){
+function PlanForm({plan,choice,devices,stores,busy,setBusy,done,reload}:FormActions&{plan?:FilePlan;choice?:FolderChoice&{storageId?:string};devices:Worker[];stores:Connection[];done:()=>void}){
   const [workerId,setWorkerId]=useState(choice?.workerId??(devices.length===1?devices[0].id:'')),[root,setRoot]=useState(choice?.root??'')
-  const [storageId,setStorageId]=useState(stores.length===1?stores[0].id:'')
+  const [storageId,setStorageId]=useState(choice?.storageId??(stores.length===1?stores[0].id:''))
   const [scheduled,setScheduled]=useState(!!plan?.cron),[cron,setCron]=useState(plan?.cron??'0 2 * * *')
   const [timezone,setTimezone]=useState(plan?.timezone??Intl.DateTimeFormat().resolvedOptions().timeZone)
   const [error,setError]=useState(''),[uncertain,setUncertain]=useState(false)

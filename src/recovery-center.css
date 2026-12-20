@@ -61,5 +61,17 @@
  .rc-filters,.rc-footer{padding-inline:16px}
  .rc-filters select,.rc-filters input[type=date]{flex:1 1 125px;width:130px}
  .rc-search{flex-basis:100%}
-
 }
+
+.rc-details .rc-evidence{display:grid;gap:10px;border-block:1px solid var(--line);padding:14px 0;font-size:13px}
+.rc-evidence>div{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rc-evidence p{color:var(--warning)}
+.rc-evidence .rc-confirmed{color:var(--good)}
+
+.rc-panel .rc-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:flex-end}
+.rc-checks{margin:0;padding:0;list-style:none}
+.rc-checks li{display:flex;gap:12px;justify-content:space-between;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.rc-checks small{display:block;font-size:11px}
+.rc-checks li>span:first-child{min-width:0;color:var(--ink);overflow-wrap:anywhere}
+.rc-checks small{color:var(--muted)}
+@media(max-width:620px){.rc-panel .panel-heading{flex-wrap:wrap;gap:10px}}

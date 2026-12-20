@@ -46,7 +46,7 @@ async function seed() {
       (SELECT count(*)::int FROM owner_account) AS owners,
       (SELECT count(*)::int FROM runs) AS runs,
       (SELECT count(*)::int FROM artifacts) AS artifacts`)).rows[0]
-    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 19, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
+    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 20, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
     const rows = [
       { id: sourceConnection, name: 'Synthetic work documents', kind: 'google_drive', folder: sourceFolder, purpose: 'source' },
       { id: currentStorage, name: 'Synthetic Drive archive storage', kind: 'google_drive_storage', folder: archiveFolder, purpose: 'storage' },
@@ -119,7 +119,7 @@ async function captureDashboard({ browser, storageState }) {
     for (const [root,name,format,parts] of [['media','Media library',null,0],['system','Application server','disk-image',24]]) {
       const plan = randomUUID()
       await db.query("INSERT INTO file_plans(id,name,worker_id,root,storage_id,timezone) VALUES ($1,$2,$3,$4,$5,'UTC')",[plan,name,format?imageWorker:worker,root,currentStorage])
-      await db.query("INSERT INTO file_jobs(id,plan_id,request_key,status,finished_at,file_id,sha256,size,format,part_count,manifest_sha256) VALUES ($1,$2,'demo','succeeded',now()-$3::int*interval '1 minute','syntheticArchive0001',repeat('a',64),$4,$5,$6,$7)",[randomUUID(),plan,parts?5:9,parts?3100000000:32000000,format,parts,parts?'b'.repeat(64):null])
+      await db.query("INSERT INTO file_jobs(id,plan_id,request_key,status,created_at,finished_at,file_id,sha256,size,format,part_count,manifest_sha256) VALUES ($1,$2,'demo','succeeded',now()-($3::int+2)*interval '1 minute',now()-$3::int*interval '1 minute','syntheticArchive0001',repeat('a',64),$4,$5,$6,$7)",[randomUUID(),plan,parts?5:9,parts?3100000000:32000000,format,parts,parts?'b'.repeat(64):null])
     }
     await db.query('COMMIT')
   } catch (error) {
@@ -142,6 +142,18 @@ async function captureDashboard({ browser, storageState }) {
       await page.setViewportSize({ width: 1440, height })
       await page.screenshot({ path: `${directory}/dashboard-${theme}.png`, animations: 'disabled' })
       await recovery.screenshot({ path: `${directory}/recovery-${theme}.png`, animations: 'disabled' })
+      const stats=page.locator('.dashboard-stat')
+      assert.equal(await stats.count(),4)
+      const response=await page.request.get('/api/v1/recovery/catalog')
+      assert.ok(response.ok())
+      const catalog=await response.json()
+      assert.equal(Number(await stats.first().locator('strong').innerText()),catalog.total)
+      assert.match(await stats.first().innerText(),/2 server/)
+      assert.equal(await lower.locator('a[href*="server-job-"]').count()>0,true)
+      await page.setViewportSize({width:390,height:844})
+      await page.evaluate(()=>window.scrollTo(0,0))
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Dashboard mobile overflow')
+      await page.screenshot({path:directory+'/dashboard-mobile-'+theme+'.png',animations:'disabled'})
       await require('./check-recovery.cjs')({page, theme, directory})
       assert.equal(errors.length, 0, 'The demo Dashboard must have no uncaught page errors.')
       captures.push({ theme, width: 1440, height })

@@ -1,0 +1,18 @@
+.quick-search{display:grid;gap:12px;text-align:left;grid-template-columns:minmax(0,1fr)}
+.quick-search input{width:100%;padding:11px 14px;color:var(--ink);background:var(--ground);border:1px solid var(--line);border-radius:8px;font-size:14px}
+.quick-search [role=listbox]{max-height:min(46dvh,390px);overflow:auto;overscroll-behavior:contain}
+.quick-search [role=option]{display:flex;align-items:center;justify-content:space-between;gap:8px;border-radius:7px;cursor:pointer;padding:9px 12px;font-size:14px;overflow-wrap:anywhere}
+.quick-search [role=option]:hover{background:var(--raised)}
+.quick-search [aria-selected=true]{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+.quick-search small{display:block;font-size:12px;color:var(--muted)}
+.quick-search [role=option] small{margin-top:3px}
+.app .page-header .actions>.quick-trigger{display:inline-flex}
+
+/* Allow two rows as the resizable sidebar narrows the work area. */
+.app .page-header{flex-wrap:wrap}
+.app .page-header>.actions{min-width:0;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
+@media(min-width:681px) and (max-width:1020px){
+ .app .page-header{gap:12px}
+ .app .page-header>.actions{gap:6px}
+ .app .page-header .refresh-state{display:none}
+}

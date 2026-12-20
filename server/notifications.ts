@@ -26,10 +26,13 @@ export async function queueSkippedSchedule(trx:Transaction<Schema>,plan:{id:stri
   FROM notification_channels WHERE enabled AND deleted_at IS NULL AND events->>'failure'='true'`.execute(trx)
 }
 export function notificationDeliveryDto(row:Selectable<NotificationDelivery>){
- const {planId,dueAt,status:outcome}=row.payload
+ const {planId,dueAt,status:outcome,errorCode}=row.payload
+ const fileJob=row.file_job_id&&typeof planId==='string'&&typeof outcome==='string'
+  ?{id:row.file_job_id,planId,status:outcome,dueAt:typeof dueAt==='string'?dueAt:null,errorCode:typeof errorCode==='string'?errorCode:null}
+  :undefined
  const schedule=row.event==='failure'&&row.run_id===null&&typeof planId==='string'&&typeof dueAt==='string'&&
   (outcome==='skipped_missed'||outcome==='skipped_overlap'||outcome==='skipped_source_blocked')?{planId,dueAt,outcome} as const:undefined
- return {id:row.id,channelId:row.channel_id,channelName:row.channel_name,kind:row.kind,runId:row.run_id,event:row.event,...(schedule?{schedule}:{}),status:row.status,attempt:row.attempt,maxAttempts:row.max_attempts,nextAttemptAt:row.next_attempt_at,errorCode:row.error_code,errorMessage:row.error_message,createdAt:row.created_at,finishedAt:row.finished_at}
+ return {id:row.id,channelId:row.channel_id,channelName:row.channel_name,kind:row.kind,runId:row.run_id,event:row.event,...(fileJob?{fileJob}:{}),...(schedule?{schedule}:{}),status:row.status,attempt:row.attempt,maxAttempts:row.max_attempts,nextAttemptAt:row.next_attempt_at,errorCode:row.error_code,errorMessage:row.error_message,createdAt:row.created_at,finishedAt:row.finished_at}
 }
 function channelDto(row:Selectable<NotificationChannel>){const secrets=unseal<NotificationSecrets>(row.secret);return {id:row.id,name:row.name,kind:row.kind,enabled:row.enabled,revision:row.revision,events:row.events,config:row.config,secretFields:Object.keys(secrets).filter(key=>!!secrets[key]),destination:notificationDestination(row.kind,row.config,secrets),createdAt:row.created_at,updatedAt:row.updated_at}}
 function id(value:string){if(typeof value!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))throw new AppError('INVALID_ID','Use a valid notification identifier.');return value}

@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test'
 import {createHash,randomBytes} from 'node:crypto'
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises'
+import {mkdtemp,writeFile,readFile,readdir,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {GoogleDriveAdapter,deriveDriveRecoveryKey,driveManifestInventory,inspectDriveArchive} from '../server/google-drive/source'
@@ -39,6 +39,36 @@ async function fixture(work:(value:{dir:string;drive:FakeDrive;source:GoogleDriv
  try{await source.connect();await target.connect();await work({dir,drive,source,target,archive,keyFile})}
  finally{if(previous===undefined)delete process.env.STEELKEEP_DRIVE_RECOVERY_KEY_FILE;else process.env.STEELKEEP_DRIVE_RECOVERY_KEY_FILE=previous;await rm(dir,{recursive:true,force:true})}
 }
+
+test('Drive checks both copies on the actual scratch volume before downloading a large file',async()=>fixture(async({dir,drive,archive})=>{
+ const file='synthetic_large_file'
+ drive.file(file,sourceId,'large.bin',new Uint8Array())
+ drive.files.get(file)!.size=String(1800*1024**2)
+ let downloaded=false,probed=''
+ drive.download=async()=>{downloaded=true;throw new Error('Insufficient space must stop the download')}
+ const source=new GoogleDriveAdapter(options(sourceId),drive,undefined,async path=>{
+  probed=path
+  return {bavail:3*1024**3/4096,bsize:4096}
+ })
+ await expect(source.backup(archive,dir,new AbortController().signal,phase)).rejects.toMatchObject({code:'DISK_SPACE'})
+ expect(probed.startsWith(join(dir,'drive-capture-'))).toBe(true)
+ expect(downloaded).toBe(false)
+ expect((await readdir(dir)).some(name=>name.startsWith('drive-capture-'))).toBe(false)
+}))
+
+test('Drive rechecks scratch on each entry and fails closed if the mount disappears',async()=>fixture(async({dir,drive,archive})=>{
+ drive.file('synthetic_file_one',sourceId,'one.bin',new Uint8Array([1]))
+ drive.file('synthetic_file_two',sourceId,'two.bin',new Uint8Array([2]))
+ let reads=0,probes=0
+ drive.afterRead=()=>{reads++}
+ const source=new GoogleDriveAdapter(options(sourceId),drive,undefined,async()=>{
+  if(++probes>1)throw new Error('unmounted')
+  return {bavail:3*1024**3/4096,bsize:4096}
+ })
+ await expect(source.backup(archive,dir,new AbortController().signal,phase)).rejects.toMatchObject({code:'DISK_CHECK_FAILED'})
+ expect(reads).toBe(1)
+ expect(probes).toBe(2)
+}))
 
 test('Drive capture rejects an archive folder visible inside the source tree, regardless of grant identity',async()=>fixture(async({dir,drive,archive})=>{
  const nestedFolder='synthetic_nested_folder',storageFolder='synthetic_storage_folder'

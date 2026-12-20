@@ -54,6 +54,11 @@ jobs:
       - run: bun run typecheck
       - run: bun run typecheck:acceptance
       - run: bun run test
+      - name: Use Ubuntu package sources on the disposable runner
+        run: |
+          if test -s /etc/apt/sources.list.d/ubuntu.sources; then
+            echo 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources"; Dir::Etc::sourceparts "-";' | sudo tee /etc/apt/apt.conf.d/99steelkeep-ci >/dev/null
+          fi
       - name: Encrypted file worker backup and isolated restore
         run: |
           sudo apt-get update -qq
@@ -101,6 +106,11 @@ jobs:
       - run: bun test tests/google-drive.integration.test.ts tests/worker-recovery.integration.test.ts tests/schedule-alerts.integration.test.ts tests/worker-probes.integration.test.ts tests/server-files.integration.test.ts tests/schedule-health.integration.test.ts tests/recovery-catalog.integration.test.ts
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.drive_ui_only }}
       - run: bun run build
+      - name: Use Ubuntu package sources on the disposable runner
+        run: |
+          if test -s /etc/apt/sources.list.d/ubuntu.sources; then
+            echo 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources"; Dir::Etc::sourceparts "-";' | sudo tee /etc/apt/apt.conf.d/99steelkeep-ci >/dev/null
+          fi
       - name: Install isolated browser
         run: ./node_modules/.bin/playwright install --with-deps chromium
       - name: Check native Drive interface

@@ -11,17 +11,19 @@ export const dashboardRecoveryResponse=t.Object({offset:t.Integer(),total:t.Inte
  verifiedRestore:t.Nullable(t.Object({artifactId:t.String(),jobId:t.String(),finishedAt:t.String(),snapshotCreatedAt:t.String()})),
 }),{maxItems:dashboardRecoveryPageSize})})
 
+export const verifiedRestore=sql`r.type='restore' AND r.status='succeeded' AND r.finished_at IS NOT NULL
+       AND r.validation @> '{"status":"passed","passed":true,"restore":"completed","integrity":"sha256-matched"}'::jsonb`
+export const dashboardSources=sql`SELECT id,name,kind FROM connections
+     WHERE kind IN (${sql.join([...sourceKinds])})
+       AND config->'restoreTarget' IS DISTINCT FROM 'true'::jsonb
+       AND config->'importedArchive' IS DISTINCT FROM 'true'::jsonb`
+
 export async function dashboardRecovery(db:Kysely<Schema>,offset:number):Promise<DashboardRecoveryPage>{
  type Row={total:number;sourceId:string|null;sourceName:string;sourceKind:string;backup:DashboardRecoveryPage['rows'][number]['backup'];verifiedRestore:DashboardRecoveryPage['rows'][number]['verifiedRestore']}
  const utc='YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
  // Publication writes the same database timestamp to created_at and checked_at. Only a later probe is shown as a separate check.
  const {rows}=await sql<Row>`
-   WITH sources AS (
-     SELECT id,name,kind FROM connections
-     WHERE kind IN (${sql.join([...sourceKinds])})
-       AND config->'restoreTarget' IS DISTINCT FROM 'true'::jsonb
-       AND config->'importedArchive' IS DISTINCT FROM 'true'::jsonb
-   ), page AS (
+   WITH sources AS (${dashboardSources}), page AS (
      SELECT * FROM sources ORDER BY lower(name),id LIMIT ${dashboardRecoveryPageSize} OFFSET ${offset}
    ), latest AS (
      SELECT DISTINCT ON (a.source_id) a.source_id,a.id,a.run_id,a.created_at,a.availability,
@@ -32,8 +34,7 @@ export async function dashboardRecovery(db:Kysely<Schema>,offset:number):Promise
    ), proof AS (
      SELECT DISTINCT ON (a.source_id) a.source_id,a.id AS artifact_id,r.id AS job_id,r.finished_at,a.created_at
      FROM runs r JOIN page ON page.id=r.source_id JOIN artifacts a ON a.id=r.artifact_id AND a.source_id=page.id
-     WHERE a.deletion_state='active' AND r.type='restore' AND r.status='succeeded' AND r.finished_at IS NOT NULL
-       AND r.validation @> '{"status":"passed","passed":true,"restore":"completed","integrity":"sha256-matched"}'::jsonb
+     WHERE a.deletion_state='active' AND ${verifiedRestore}
      ORDER BY a.source_id,r.finished_at DESC,r.id DESC
    )
    SELECT counts.total, source.id AS "sourceId", source.name AS "sourceName", source.kind AS "sourceKind",
