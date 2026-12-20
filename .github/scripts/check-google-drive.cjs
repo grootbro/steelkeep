@@ -226,7 +226,7 @@ async function installSyntheticGoogle(context) {
 
 async function renderReady(page, theme, errors, assets) {
   await page.locator('.google-drive-panel').waitFor()
-  await page.waitForFunction(theme => document.querySelector('.app')?.getAttribute('data-theme') === theme && document.querySelector('.google-drive-authorize strong')?.textContent === 'Connected Google account', theme)
+  await page.waitForFunction(theme => document.querySelector('.app')?.getAttribute('data-theme') === theme && document.querySelector('.google-drive-form .google-drive-authorize strong')?.textContent === 'Connected Google account', theme)
   await page.evaluate(() => document.fonts.ready)
   await page.waitForLoadState('networkidle')
   const layout = await page.evaluate(() => ({ width: window.innerWidth, documentWidth: document.documentElement.scrollWidth, font: getComputedStyle(document.body).fontFamily, interReady: document.fonts.check('14px "Inter Variable"'), visibleBrand: [...document.querySelectorAll('[aria-label="steelkeep"]')].some(element => element.getBoundingClientRect().width > 0) }))
@@ -326,7 +326,7 @@ async function workflows(page, observed) {
   const panel = page.getByRole('dialog', { name: 'Google Drive recovery', exact: true })
   await panel.getByRole('link', { name: 'Save recovery key' }).waitFor()
   assert.equal(await panel.getByRole('link', { name: 'Save recovery key' }).getAttribute('href'), '/api/v1/google-drive/recovery-key')
-  await panel.locator('.google-drive-recovery > summary').click()
+  await panel.locator('.google-drive-recovery-content > .google-drive-recovery > summary').click()
   await panel.locator('.google-drive-catalog-controls select').selectOption(previousStorage)
   await panel.getByRole('button', { name: 'Browse archives', exact: true }).click()
   const importButton = panel.getByRole('button', { name: 'Verify and import', exact: true })
