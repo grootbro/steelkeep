@@ -72,7 +72,13 @@ docker compose -f compose.selfhost.yaml pull database
 docker compose -f compose.selfhost.yaml build migrate
 docker compose -f compose.selfhost.yaml build worker
 docker compose -f compose.selfhost.yaml up -d --no-build --pull never
-curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:4310/api/v1/ready
+```
+
+Check readiness using the configured host. For HTTPS, replace `http://127.0.0.1:4310` with your public origin, such as `https://backup.example.com`.
+
+```sh
+curl -fsS --retry 10 --retry-connrefused --retry-delay 2 \
+  http://127.0.0.1:4310/api/v1/ready
 ```
 
 Wait for the readiness check to return `ready`. It checks the web app and metadata database. After signing in, check the worker heartbeat in **Configuration → Installation**.
