@@ -218,10 +218,12 @@ export async function publishFileArchive(client:ReturnType<typeof driveClient>,i
 }
 
 const mismatch=()=>new AppError('CHECKSUM_MISMATCH','Archive bytes do not match the worker digest.',409)
-type Publication={worker:string;storage:string;l:Upload;index:number|null;completion:Completion|null}
+type Publication={worker:string;storage:string;l:Upload;index:number|null;completion:Completion|null;image:boolean}
 type Drive=ReturnType<typeof driveClient>
 type Part={index:number;id:string;size:number;sha256:string}
 const partName=(job:string,index:number)=>'steelkeep-'+job+'-'+String(index).padStart(6,'0')+'.part'
+// Drive recognizes the outer tar header even when the first part ends in .part.
+const partMime=(index:number,image:boolean)=>index===0&&!image?'application/x-tar':'application/octet-stream'
 const partTags=(jobId:string,index:number,sha256:string)=>({steelkeepPart:'1',jobId,index:String(index),sha256})
 
 // A bounded cache keeps the running full-archive digest, never the archive.
@@ -244,7 +246,7 @@ async function manifest(db:DB,client:Drive,parentId:string,worker:string,job:Com
    if(!valid.rows.length)throw lost()
    const file=await client.metadata(part.id)
    const tags=partTags(job.id,part.index,part.sha256)
-   if(file.name!==part.name||file.trashed||file.mimeType!=='application/octet-stream'||file.size!==String(part.size)
+   if(file.name!==part.name||file.trashed||file.mimeType!==partMime(part.index,job.format==='disk-image')||file.size!==String(part.size)
      ||file.parents.length!==1||file.parents[0]!==parentId||Object.entries(tags).some(([k,v])=>file.appProperties?.[k]!==v))throw mismatch()
    const content=await client.download(file),check=createHash('sha256')
    try{for await(const chunk of content.body){signal.throwIfAborted();check.update(chunk);hash.update(chunk)}}finally{content.close()}
@@ -299,7 +301,7 @@ async function publish(db:DB,request:Request,ticket:Publication){
    if(!ready.rows.length)throw lost()
    writing=true
    const file=await client.uploadOrReconcileFile({id:fileId,parentId,name:partName(l.id,index),body:body!,
-    mimeType:'application/octet-stream',appProperties:partTags(l.id,index,l.sha256)})
+    mimeType:partMime(index,ticket.image),appProperties:partTags(l.id,index,l.sha256)})
    await verifyDriveContent(client,file,l,signal)
    await db.transaction().execute(async trx=>{
     const changed=await sql`UPDATE file_jobs j SET status='running',part_count=part_count+1,uploaded_bytes=uploaded_bytes+${l.size},expires_at=${windowSql}
@@ -379,7 +381,7 @@ export async function workerRequest(db:DB,request:Request,action:string){
    const changed=await sql`UPDATE file_jobs j SET status='uploading',expires_at=${windowSql}
     FROM file_plans p WHERE ${active(worker,l)} AND j.status='running' RETURNING j.id`.execute(trx)
    if(!changed.rows.length)throw lost()
-   return {publication:{worker,l,storage:job.storage_id,index,completion}}
+   return {publication:{worker,l,storage:job.storage_id,index,completion,image}}
   }
   if(action==='heartbeat'){
    const l=parse(leaseSchema,body)
