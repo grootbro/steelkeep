@@ -14,6 +14,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Use Ubuntu package sources on the disposable runner
+        run: |
+          if test -s /etc/apt/sources.list.d/ubuntu.sources; then
+            echo 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources"; Dir::Etc::sourceparts "-";' | sudo tee /etc/apt/apt.conf.d/99steelkeep-ci >/dev/null
+          fi
       - name: Prepare isolated browser
         run: |
           command -v npx
