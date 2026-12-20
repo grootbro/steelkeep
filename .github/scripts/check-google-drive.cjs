@@ -226,7 +226,7 @@ async function installSyntheticGoogle(context) {
 
 async function renderReady(page, theme, errors, assets) {
   await page.locator('.google-drive-panel').waitFor()
-  await page.waitForFunction(theme => document.querySelector('.app')?.getAttribute('data-theme') === theme && document.querySelector('.google-drive-authorize strong')?.textContent === 'Connected Google account', theme)
+  await page.waitForFunction(theme => document.querySelector('.app')?.getAttribute('data-theme') === theme && document.querySelector('.google-drive-form .google-drive-authorize strong')?.textContent === 'Connected Google account', theme)
   await page.evaluate(() => document.fonts.ready)
   await page.waitForLoadState('networkidle')
   const layout = await page.evaluate(() => ({ width: window.innerWidth, documentWidth: document.documentElement.scrollWidth, font: getComputedStyle(document.body).fontFamily, interReady: document.fonts.check('14px "Inter Variable"'), visibleBrand: [...document.querySelectorAll('[aria-label="steelkeep"]')].some(element => element.getBoundingClientRect().width > 0) }))
@@ -326,7 +326,7 @@ async function workflows(page, observed) {
   const panel = page.getByRole('dialog', { name: 'Google Drive recovery', exact: true })
   await panel.getByRole('link', { name: 'Save recovery key' }).waitFor()
   assert.equal(await panel.getByRole('link', { name: 'Save recovery key' }).getAttribute('href'), '/api/v1/google-drive/recovery-key')
-  await panel.locator('.google-drive-recovery > summary').click()
+  await panel.locator('.google-drive-recovery-content > .google-drive-recovery > summary').click()
   await panel.locator('.google-drive-catalog-controls select').selectOption(previousStorage)
   await panel.getByRole('button', { name: 'Browse archives', exact: true }).click()
   const importButton = panel.getByRole('button', { name: 'Verify and import', exact: true })
@@ -400,6 +400,15 @@ async function workflows(page, observed) {
   assert.equal(new URL(observed.googleNavigation[0]).searchParams.get('redirect_uri'), base + '/api/v1/google-drive/oauth/callback')
   assert.equal(observed.unexpectedWrites.length, 0)
   checks.push('explicit-combined-account-oauth-to-synthetic-google-boundary')
+  await page.goto(base + '/connections', { waitUntil: 'domcontentloaded' })
+  dialog = await openDrive(page)
+  await dialog.getByText('Manage connected accounts', { exact: true }).click()
+  const linked = dialog.locator('.google-drive-linked .google-drive-authorize').filter({ hasText: 'Synthetic Drive archive storage' })
+  await linked.getByRole('button', { name: 'Reconnect', exact: true }).click()
+  await page.waitForURL('https://accounts.google.com/**')
+  assert.deepEqual(observed.authorizations[1], { purpose: 'storage', reconnectGrantId: grants.find(g => g.purpose === 'storage').id })
+  assert.equal(observed.authorizations.length, 2)
+  checks.push('explicit-reconnect-targets-the-existing-storage-grant')
 }
 
 async function main() {

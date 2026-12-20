@@ -5,6 +5,7 @@ import {nextOccurrence,lockConnections} from './services'
 import {sourceAdmissionKey} from './resources'
 import {sourceBlocked} from './source-locks'
 import {audit} from './agents'
+import {queueSkippedSchedule} from './notifications'
 
 // The worker calls this tick. PostgreSQL time and row locks make replicas safe.
 // Missed slots over 60 seconds old are recorded and skipped; no catch-up flood.
@@ -28,7 +29,8 @@ export async function scheduleDue(services:Services){
    const source=connections.get(plan.source_id)!,sourceKey=sourceAdmissionKey(source)
    const active=await trx.selectFrom('runs').innerJoin('connections','connections.id','runs.source_id').select(['connections.kind','connections.config']).where('runs.status','in',['queued','running','cancelling']).execute()
    const blocked=await sourceBlocked(trx,source)
-   let outcome=now.getTime()-due.getTime()>60000?'skipped_missed':blocked?'skipped_source_blocked':active.some(row=>sourceAdmissionKey(row)===sourceKey)?'skipped_overlap':'queued',id:string|null=null
+   const outcome=now.getTime()-due.getTime()>60000?'skipped_missed':blocked?'skipped_source_blocked':active.some(row=>sourceAdmissionKey(row)===sourceKey)?'skipped_overlap':'queued'
+   let id:string|null=null
    if(outcome==='queued'){
     id=randomUUID()
     await trx.insertInto('runs').values({id,plan_id:plan.id,type:'backup',status:'queued',phase:'queued',idempotency_key:`schedule:${plan.id}:${due.toISOString()}`,source_id:plan.source_id,storage_id:plan.storage_id,target_id:null,artifact_id:null,started_at:null,finished_at:null,heartbeat_at:null,error_code:null,error_message:null,validation:null,cancel_requested:false,attempt:0,execution_token:null,review_fingerprint:null}).execute()
@@ -36,6 +38,8 @@ export async function scheduleDue(services:Services){
     await trx.insertInto('events').values({run_id:id,phase:'queued',message:'Scheduled backup accepted and waiting for a worker.'}).execute();await audit(trx,'scheduler','backup.queued',id);queued++
    }
    await trx.insertInto('schedule_occurrences').values({plan_id:plan.id,due_at:due,outcome,run_id:id}).execute()
+   // The unique (plan_id,due_at) insertion gates the entire fan-out in this transaction.
+   if(outcome!=='queued')await queueSkippedSchedule(trx,plan,due,outcome,now)
    await trx.updateTable('plans').set({next_due:next}).where('id','=',plan.id).execute()
   }
   return {queued,processed:plans.length}

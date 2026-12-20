@@ -27,6 +27,9 @@
 .google-drive-setup>svg{color:var(--accent);margin-top:4px}
 .google-drive-setup a{display:inline-flex;align-items:center;gap:4px;color:var(--accent);text-decoration:underline}
 .google-drive-recovery{border-top:1px solid var(--line);margin-top:22px;padding-top:17px}
+.google-drive-linked{margin:0 0 16px;padding-top:0;border:0;overflow-wrap:anywhere}
+.google-drive-linked .google-drive-authorize{margin-top:12px;border-bottom:0}
+.google-drive-linked button{flex-shrink:0}
 .google-drive-recovery>summary{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:550;width:fit-content}
 .google-drive-recovery>summary:after{content:'+';color:var(--muted);margin-left:4px}
 .google-drive-recovery[open]>summary:after{content:'−'}

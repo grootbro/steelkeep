@@ -17,6 +17,15 @@ open **Configuration → Installation**, call `GET /api/v1/worker/status`, or us
 the read-scoped MCP tool `get_worker_status`. Heartbeats use PostgreSQL time and
 expire after 30 seconds. No execution tokens or credentials appear in the response.
 
+To monitor a shared data disk, bind an empty directory from that disk read-only
+into both web and worker and set `STEELKEEP_DATA_VOLUME` to its container path in
+both services. Installation, REST and MCP show the web probe. Before allocating
+scratch space, the executing service independently rejects a new backup, restore
+or Drive import if the volume cannot be checked or has less than 8 GiB available.
+The separate scratch check still applies. This is a point-in-time preflight.
+Other services can consume space during a job. Leave the variable unset to disable
+the shared disk check.
+
 The dashboard and `get_recovery_evidence` report the latest retained snapshot, its
 last explicit availability check, and the most recent verified restore of a retained
 snapshot per source. The restore entry is historical evidence about a specific

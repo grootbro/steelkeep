@@ -138,3 +138,40 @@ test('invalid callback state and claim tickets fail before database or Google ac
  for(const ticket of ['', 'gdc_short','gdc_'+'a'.repeat(65)])await expect(oauth.claim('synthetic-owner',ticket)).rejects.toMatchObject({code:'GOOGLE_OAUTH_STATE'})
  expect(new GoogleDriveOAuth(db,{configuration:()=>null}).status().configured).toBe(false)
 })
+
+test('refresh retries transient failures in one bounded window, without replaying authorization codes',async()=>{
+ const previousRefreshToken='synthetic-previous-token',parameters={grant_type:'refresh_token',refresh_token:previousRefreshToken}
+ let calls=0
+ const fetch=async()=>{
+  calls++
+  if(calls===1)throw new Error('private transport failure')
+  if(calls===2)return new Response('private gateway error',{status:503})
+  return Response.json(tokens(googleDriveScopes.account))
+ }
+ expect((await requestGoogleTokens(configuration,'account',parameters,{fetch,previousRefreshToken})).refreshToken).toBe('synthetic-google-refresh-token')
+ expect(calls).toBe(3)
+ const transient=async()=>{calls++;return Response.json({error:'temporarily_unavailable'},{status:400})}
+ calls=0
+ await expect(requestGoogleTokens(configuration,'account',parameters,{fetch:transient,previousRefreshToken})).rejects.toMatchObject({code:'GOOGLE_OAUTH_UNAVAILABLE'})
+ expect(calls).toBe(3)
+ calls=0
+ await expect(requestGoogleTokens(configuration,'account',{grant_type:'authorization_code',code:'single-use'},{fetch:transient})).rejects.toMatchObject({code:'GOOGLE_OAUTH_UNAVAILABLE'})
+ expect(calls).toBe(1)
+})
+
+test('permanent OAuth failures, long retry windows and aborts never replay or leak secrets',async()=>{
+ const previousRefreshToken='synthetic-previous-token',parameters={grant_type:'refresh_token',refresh_token:previousRefreshToken}
+ for(const [status,error,code] of [[400,'invalid_grant','GOOGLE_RECONNECT_REQUIRED'],[401,'invalid_client','GOOGLE_OAUTH_CONFIG'],[403,'permission_denied','GOOGLE_OAUTH_FAILED'],[429,'invalid_grant','GOOGLE_OAUTH_UNAVAILABLE']] as const){
+  let calls=0
+  const fetch=async()=>{calls++;return Response.json({error,error_description:'private failure'},{status,headers:{'retry-after':'60'}})}
+  const result=requestGoogleTokens(configuration,'account',parameters,{fetch,previousRefreshToken})
+  await expect(result).rejects.toMatchObject({code})
+  expect(String(await result.catch(error=>error))).not.toContain('private failure')
+  expect(calls).toBe(1)
+ }
+ const controller=new AbortController(),reason=new AppError('CANCELLED','Cancelled.')
+ let calls=0
+ const fetch=async()=>{calls++;controller.abort(reason);return new Response(null,{status:503})}
+ await expect(requestGoogleTokens(configuration,'account',parameters,{fetch,previousRefreshToken,signal:controller.signal})).rejects.toBe(reason)
+ expect(calls).toBe(1)
+})

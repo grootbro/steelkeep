@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto'
-import {sql,type Kysely,type Selectable} from 'kysely'
+import {sql,type Kysely,type Selectable,type Transaction} from 'kysely'
 import type {Schema,NotificationChannel,NotificationDelivery} from './db'
 import {AppError,seal,unseal} from './security'
 import {authorize,type Principal} from './auth'
@@ -8,7 +8,29 @@ import {notificationKinds,validateNotification,notificationDestination,invalidNo
 
 export type ChannelInput={name:string;kind:NotificationKind;enabled:boolean;events:NotificationEvents;config:NotificationConfig;secrets:NotificationSecrets}
 export type ChannelUpdate=Omit<ChannelInput,'kind'|'secrets'>&{revision:number;secrets?:NotificationSecrets}
-export function notificationDeliveryDto(row:Selectable<NotificationDelivery>){return {id:row.id,channelId:row.channel_id,channelName:row.channel_name,kind:row.kind,runId:row.run_id,event:row.event,status:row.status,attempt:row.attempt,maxAttempts:row.max_attempts,nextAttemptAt:row.next_attempt_at,errorCode:row.error_code,errorMessage:row.error_message,createdAt:row.created_at,finishedAt:row.finished_at}}
+const skipReasons={
+ skipped_missed:'The scheduler reached this slot more than 60 seconds late.',
+ skipped_overlap:'Another operation on the source was already queued or running.',
+ skipped_source_blocked:'The source is blocked pending lock reconciliation.'
+}
+export async function queueSkippedSchedule(trx:Transaction<Schema>,plan:{id:string;name:string},due:Date,outcome:keyof typeof skipReasons,now:Date){
+ // Keep markup, mentions, credentials and engine diagnostics out of channel messages.
+ const name=Array.from(plan.name.replace(/[^\p{L}\p{M}\p{N} _-]+/gu,' ').trim()).slice(0,80).join('')
+ const payload={
+  title:'steelkeep: scheduled backup skipped',
+  text:[name && `Plan: ${name}`,`Plan ID: ${plan.id}`,`Due: ${due.toISOString()}`,skipReasons[outcome],'No backup was started for this slot.'].filter(Boolean).join('\n'),
+  runId:null,operation:'backup',status:outcome,planId:plan.id,dueAt:due.toISOString(),timestamp:now.toISOString()
+ }
+ await sql`INSERT INTO notification_deliveries(id,channel_id,channel_revision,channel_name,kind,run_id,event,payload,status,next_attempt_at)
+  SELECT gen_random_uuid(),id,revision,name,kind,NULL,'failure',${JSON.stringify(payload)}::jsonb,'queued',clock_timestamp()
+  FROM notification_channels WHERE enabled AND deleted_at IS NULL AND events->>'failure'='true'`.execute(trx)
+}
+export function notificationDeliveryDto(row:Selectable<NotificationDelivery>){
+ const {planId,dueAt,status:outcome}=row.payload
+ const schedule=row.event==='failure'&&row.run_id===null&&typeof planId==='string'&&typeof dueAt==='string'&&
+  (outcome==='skipped_missed'||outcome==='skipped_overlap'||outcome==='skipped_source_blocked')?{planId,dueAt,outcome} as const:undefined
+ return {id:row.id,channelId:row.channel_id,channelName:row.channel_name,kind:row.kind,runId:row.run_id,event:row.event,...(schedule?{schedule}:{}),status:row.status,attempt:row.attempt,maxAttempts:row.max_attempts,nextAttemptAt:row.next_attempt_at,errorCode:row.error_code,errorMessage:row.error_message,createdAt:row.created_at,finishedAt:row.finished_at}
+}
 function channelDto(row:Selectable<NotificationChannel>){const secrets=unseal<NotificationSecrets>(row.secret);return {id:row.id,name:row.name,kind:row.kind,enabled:row.enabled,revision:row.revision,events:row.events,config:row.config,secretFields:Object.keys(secrets).filter(key=>!!secrets[key]),destination:notificationDestination(row.kind,row.config,secrets),createdAt:row.created_at,updatedAt:row.updated_at}}
 function id(value:string){if(typeof value!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))throw new AppError('INVALID_ID','Use a valid notification identifier.');return value}
 function key(value:string){if(typeof value!=='string'||value.length<16||value.length>160||/[\r\n\0]/.test(value))throw new AppError('INVALID_REQUEST_KEY','Use a request key of16–160 characters.');return value}

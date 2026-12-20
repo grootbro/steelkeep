@@ -11,6 +11,21 @@ The connector uses Drive API v3 directly. No rclone daemon, mounted filesystem o
 Google account password is required. Each connection has an explicit purpose and
 OAuth grant; routine token refresh does not change a reviewed archive's identity.
 
+## Reconnect an existing account
+
+Open **Connections → Add connection → Google Drive → Manage connected accounts**.
+Find the linked folders, select **Reconnect** and approve the original account.
+The owner flow checks the Drive permission ID against every linked folder before
+switching credentials. The connection IDs, folders and schedules stay in place.
+Run a connection check again and renew any pending restore review. If a linked
+job is active, wait for it to finish and refresh the claim within five minutes.
+
+Temporary refresh errors get up to three attempts within a shared 15-second
+deadline. A long provider backoff ends the operation early. An invalid refresh grant
+requires reconnection. An OAuth client configuration error requires an operator
+to check the server configuration. These retries never replay a consent code or
+an archive write.
+
 ## One-time server setup
 
 Use your own Google Cloud project and enable Google Drive API. Create an OAuth

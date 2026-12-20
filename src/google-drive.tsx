@@ -66,11 +66,12 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
     pendingClaim.task??=api<Grant>('/google-drive/oauth/claim',{ticket:pendingClaim.ticket})
     try{
      const attached=await pendingClaim.task;if(current!==sequence.current)return
-     claim.current=null;setGrantId(attached.id);setNotice('Google account connected. Choose the folders to use below.');changed()
+     claim.current=null;setGrantId(attached.id);setNotice(attached.revision>1?'Google account reconnected. Existing folders and schedules are preserved. You can close this window.':'Google account connected. Choose the folders to use below.');changed()
     }catch(failure){
      if(current!==sequence.current)return
      pendingClaim.task=null
-     if(failure instanceof ApiError&&failure.code==='GOOGLE_OAUTH_STATE'){claim.current=null;setError(message(failure))}
+     if(failure instanceof ApiError&&failure.code==='CONNECTION_BUSY')setError('A linked job is active. Refresh Google Drive connections after it finishes, within five minutes.')
+     else if(failure instanceof ApiError&&failure.status>=400&&failure.status<500&&![408,429].includes(failure.status)){claim.current=null;setError(message(failure))}
      else setError('Google account connection could not be confirmed. Refresh Google Drive connections to try again.')
     }
    }
@@ -88,9 +89,15 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
  const owner=status?.ownerAccess===true&&canConfigure,available=grants.filter(grant=>grant.status==='active'&&roles.every(role=>supports(grant,role))).sort((a,b)=>Number(b.purpose==='account')-Number(a.purpose==='account')),selected=available.find(grant=>grant.id===grantId)??available[0]
  const driveStorage=connections.filter(connection=>connection.kind==='google_drive_storage'),selectedStorage=driveStorage.find(connection=>connection.id===storageId)
  const needsFolder=advanced==='recovery'||!advanced&&source,disabled=!owner||!!busy||loading||!!claim.current||!!saveUnknown,locked=disabled||Object.keys(completed).length>0
- async function connect(){
+ const linked=grants.flatMap(grant=>{
+  if(!['active','reconnect_required'].includes(grant.status))return []
+  const names=connections.filter(c=>c.config.grantId===grant.id).map(c=>c.name)
+  return names.length?[{grant,names}]:[]
+ })
+ async function connect(reconnect?:Grant){
   if(disabled||writeLock.current)return;writeLock.current=true;setBusy('authorize');setError('');setNotice('')
-  try{const result=await api<{authorizationUrl:string;expiresAt:string}>('/google-drive/oauth/start',{purpose:'account'});window.location.assign(authorizationUrl(result.authorizationUrl,status?.redirectUri??null))}
+  try{const body=reconnect?{purpose:reconnect.purpose,reconnectGrantId:reconnect.id}:{purpose:'account'}
+   const result=await api<{authorizationUrl:string;expiresAt:string}>('/google-drive/oauth/start',body);window.location.assign(authorizationUrl(result.authorizationUrl,status?.redirectUri??null))}
   catch(failure){setError(message(failure));setBusy(null)}finally{writeLock.current=false}
  }
  async function retrySave(){
@@ -137,6 +144,15 @@ function GoogleDriveFlow({connections,scopes,onChanged,onDone,mode}:{connections
  return <div className={`google-drive-panel google-drive-${mode}`} aria-busy={!!busy}>
   {error&&<p className="google-drive-error" role="alert">{error}</p>}{notice&&<p className="google-drive-notice" role="status"><CheckCircle2 size={16}/>{notice}{notice.startsWith('Snapshot imported.')&&<Link to="/$section" params={{section:'backups'}}>Open snapshots<ArrowUpRight size={13}/></Link>}</p>}
   {!canRead?<p className="form-hint">Viewing Google Drive requires read permission.</p>:loading&&!status?<p className="form-hint" role="status">Loading Google Drive…</p>:status&&!status.configured?<div className="google-drive-setup"><ShieldCheck size={19}/><p>The installation owner needs to configure Google authorization. <a href="https://github.com/grootbro/steelkeep/blob/main/docs/google-drive.md" target="_blank" rel="noreferrer">Setup guide<ArrowUpRight size={12}/></a></p></div>:status&&!owner?<p className="form-hint">Sign in with the owner account to connect Google Drive or import an archive.</p>:status&&<>
+   {!!linked.length&&<details className="google-drive-recovery google-drive-linked" open={linked.some(({grant})=>grant.status==='reconnect_required')||undefined}>
+    <summary><RefreshCw size={15}/>{linked.some(({grant})=>grant.status==='reconnect_required')?'Google Drive needs attention':'Manage connected accounts'}</summary>
+    {linked.map(({grant,names})=><div key={grant.id} className="google-drive-authorize">
+     <div><strong>{grant.status==='reconnect_required'?'Reconnect required':'Connected'} · {grant.id.slice(0,6)}</strong>
+      <p>{names.join(' · ')}</p><p>Choose the same Google account to keep these connections and schedules.</p>
+     </div>
+     <button type="button" className="secondary small" disabled={locked||!!pendingImport||catalogBusy} onClick={()=>void connect(grant)}><RefreshCw size={14}/>Reconnect</button>
+    </div>)}
+   </details>}
    {mode==='connection'?<form className="operation-form google-drive-form" onSubmit={save}>
     <div className="google-drive-authorize"><div><strong>{selected?'Connected Google account':'Connect your Google account'}</strong><p>{selected?'One authorization can be reused for sources, backup storage and recovery.':'Approve read access to Drive and access to files Steelkeep creates, then choose your folders.'}</p></div><button type="button" className={selected?'secondary small':'primary small'} disabled={disabled||locked} onClick={()=>void connect()}>{busy==='authorize'?<LoaderCircle size={14} className="spin"/>:<ArrowUpRight size={14}/>} {selected?'Connect another account':'Connect with Google'}</button></div>
     {available.length>1&&<label>Google account<select aria-label="Google account" value={selected?.id??''} disabled={locked} onChange={event=>setGrantId(event.target.value)}>{available.map(grant=><option key={grant.id} value={grant.id}>{grant.accountLabel??'Connected Google account'} · {date(grant.claimedAt??grant.createdAt)} · {grant.id.slice(0,6)}</option>)}</select></label>}

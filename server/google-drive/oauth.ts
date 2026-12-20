@@ -1,16 +1,19 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto'
 import {lstatSync,readFileSync} from 'node:fs'
+import {setTimeout as delay} from 'node:timers/promises'
 import {sql,type Kysely} from 'kysely'
 import type {Schema} from '../db'
 import {config} from '../config'
 import {AppError,seal,unseal} from '../security'
 import {audit} from '../agents'
+import {GoogleDriveClient} from './client'
 
 export type GoogleDrivePurpose='source'|'restore'|'storage'|'recovery'|'account'
 export const googleDriveScopes={source:'https://www.googleapis.com/auth/drive.readonly',restore:'https://www.googleapis.com/auth/drive.file',storage:'https://www.googleapis.com/auth/drive.file',recovery:'https://www.googleapis.com/auth/drive.readonly',account:'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file'} as const
 export type GoogleOAuthConfiguration={clientId:string;clientSecret:string;redirectUri:string}
 type Fetch=(...args:Parameters<typeof globalThis.fetch>)=>ReturnType<typeof globalThis.fetch>
 type Credentials={refreshToken:string;accessToken?:string;expiresAt?:number}
+type ReconnectTarget={id:string;revision:number}
 type GrantRow={id:string;actor:string;purpose:GoogleDrivePurpose;scopes:string[];revision:number;status:'pending'|'active'|'revoked'|'reconnect_required';secret:string;created_at:Date;claimed_at:Date|null;revoked_at:Date|null;claim_expires_at:Date|null}
 export type GoogleDriveGrant={id:string;purpose:GoogleDrivePurpose;scopes:string[];revision:number;status:GrantRow['status'];createdAt:string;claimedAt:string|null;revokedAt:string|null}
 const tokenEndpoint='https://oauth2.googleapis.com/token',revokeEndpoint='https://oauth2.googleapis.com/revoke'
@@ -19,6 +22,7 @@ const hash=(value:string)=>createHash('sha256').update(value).digest('hex')
 const invalidState=()=>new AppError('GOOGLE_OAUTH_STATE','This Google authorization is invalid, already used or expired. Start again.',400)
 const reconnect=()=>new AppError('GOOGLE_RECONNECT_REQUIRED','Google authorization expired or was revoked. Reconnect this account.',409)
 const invalidConfig=()=>new AppError('GOOGLE_OAUTH_CONFIG','Configure a valid Google OAuth web client, private secret file and exact allowed callback origin.',503)
+const unavailable=()=>new AppError('GOOGLE_OAUTH_UNAVAILABLE','Google authorization is temporarily unavailable. Try again.',503)
 const publicGrant=(row:GrantRow):GoogleDriveGrant=>({id:row.id,purpose:row.purpose,scopes:row.scopes,revision:row.revision,status:row.status,createdAt:new Date(row.created_at).toISOString(),claimedAt:row.claimed_at?new Date(row.claimed_at).toISOString():null,revokedAt:row.revoked_at?new Date(row.revoked_at).toISOString():null})
 function purpose(value:unknown):GoogleDrivePurpose{if(value!=='source'&&value!=='restore'&&value!=='storage'&&value!=='recovery'&&value!=='account')throw new AppError('GOOGLE_OAUTH_PURPOSE','Choose Google Drive account, source, restore, storage or recovery authorization.');return value}
 function actor(value:string){if(typeof value!=='string'||value.length<1||value.length>200||/[\r\n\0]/.test(value))throw new AppError('UNAUTHORIZED','An authenticated account is required.',401);return value}
@@ -75,11 +79,33 @@ export function parseGoogleTokens(value:Record<string,unknown>,requestedPurpose:
 
 export async function requestGoogleTokens(configuration:GoogleOAuthConfiguration,requestedPurpose:GoogleDrivePurpose,parameters:Record<string,string>,options:{fetch?:Fetch;signal?:AbortSignal;previousRefreshToken?:string}={}){
  const signal=AbortSignal.any([...(options.signal?[options.signal]:[]),AbortSignal.timeout(15000)])
- let response:Response
- try{response=await(options.fetch??fetch)(tokenEndpoint,{method:'POST',redirect:'error',signal,headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({...parameters,client_id:configuration.clientId,client_secret:configuration.clientSecret})})}catch{if(options.signal?.aborted)throw options.signal.reason;throw new AppError('GOOGLE_OAUTH_UNAVAILABLE','Google authorization is temporarily unavailable. Try again.',503)}
- const value=await boundedJson(response)
- if(!response.ok){if(value.error==='invalid_grant'&&options.previousRefreshToken)throw reconnect();throw new AppError('GOOGLE_OAUTH_FAILED','Google authorization failed. Start a new connection.',409)}
- return parseGoogleTokens(value,requestedPurpose,options.previousRefreshToken)
+ // Never replay a single-use authorization code. Refresh retries share one lock and deadline.
+ const refresh=parameters.grant_type==='refresh_token'&&!!options.previousRefreshToken&&parameters.refresh_token===options.previousRefreshToken
+ for(let attempt=0;;attempt++){
+  let retryAfter:number|undefined
+  try{
+   signal.throwIfAborted()
+   const response=await(options.fetch??fetch)(tokenEndpoint,{method:'POST',redirect:'error',signal,headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({...parameters,client_id:configuration.clientId,client_secret:configuration.clientSecret})})
+   if(response.status===408||response.status===429||response.status>=500){
+    const header=response.headers.get('retry-after')
+    if(header!==null)retryAfter=/^\d+$/.test(header)?Number(header)*1000:Date.parse(header)-Date.now()
+    await response.body?.cancel().catch(()=>{})
+    throw unavailable()
+   }
+   const value=await boundedJson(response)
+   if(response.ok)return parseGoogleTokens(value,requestedPurpose,options.previousRefreshToken)
+   if(value.error==='temporarily_unavailable'||value.error==='server_error')throw unavailable()
+   if(value.error==='invalid_client'||value.error==='unauthorized_client')throw invalidConfig()
+   if(refresh&&response.status===400&&value.error==='invalid_grant')throw reconnect()
+   throw new AppError('GOOGLE_OAUTH_FAILED',refresh?'Google refused the token refresh. Check OAuth settings and account access.':'Google authorization failed. Start a new connection.',409)
+  }catch(error){
+   options.signal?.throwIfAborted()
+   if(error instanceof AppError&&error.code!=='GOOGLE_OAUTH_UNAVAILABLE')throw error
+   if(!refresh||attempt>=2||signal.aborted||retryAfter!==undefined&&retryAfter>2000)throw unavailable()
+   try{await delay(Math.max(250*2**attempt,retryAfter||0),undefined,{signal})}
+   catch{options.signal?.throwIfAborted();throw unavailable()}
+  }
+ }
 }
 
 export async function migrateGoogleDriveOAuth(db:Kysely<Schema>){
@@ -99,7 +125,7 @@ export class GoogleDriveOAuth {
  private seal(value:unknown){return seal(value,this.options.encryptionKey===undefined?undefined:Buffer.from(this.options.encryptionKey))}
  private unseal<T>(value:string){return unseal<T>(value,this.options.encryptionKey===undefined?undefined:Buffer.from(this.options.encryptionKey))}
  status(){const value=(this.options.configuration??googleOAuthConfiguration)();return {configured:!!value,redirectUri:value?.redirectUri??null,sourceScope:googleDriveScopes.source,restoreScope:googleDriveScopes.restore,storageScope:googleDriveScopes.storage,recoveryScope:googleDriveScopes.recovery,accountScope:googleDriveScopes.account,accountScopes:googleDriveScopes.account.split(' ')}}
- async start(initiator:string,requestedPurpose:GoogleDrivePurpose){
+ async start(initiator:string,requestedPurpose:GoogleDrivePurpose,reconnectGrantId?:string){
   actor(initiator);purpose(requestedPurpose)
   const authorization=googleAuthorization(this.configuration(),requestedPurpose),expiresAt=new Date(Date.now()+600000)
   await this.db.transaction().execute(async db=>{
@@ -107,8 +133,13 @@ export class GoogleDriveOAuth {
    await sql`DELETE FROM google_drive_grants WHERE status='pending' AND claim_expires_at<clock_timestamp()`.execute(db)
    const outstanding=await sql<{count:number}>`SELECT count(*)::integer AS count FROM google_drive_oauth_states WHERE actor=${initiator}`.execute(db)
    if(outstanding.rows[0].count>=10)throw new AppError('GOOGLE_OAUTH_RATE_LIMITED','Finish an existing Google authorization or wait for it to expire.',429)
-   await sql`INSERT INTO google_drive_oauth_states(state_hash,actor,purpose,verifier_secret,expires_at) VALUES(${hash(authorization.state)},${initiator},${requestedPurpose},${this.seal({verifier:authorization.verifier})},clock_timestamp()+interval '10 minutes')`.execute(db)
-   await audit(db,initiator,'google.authorization.started',null)
+   let target:ReconnectTarget|undefined
+   if(reconnectGrantId!==undefined){
+    target=(await sql<ReconnectTarget>`SELECT id,revision FROM google_drive_grants WHERE id=${grantId(reconnectGrantId)} AND actor=${initiator} AND purpose=${requestedPurpose} AND status IN ('active','reconnect_required') AND EXISTS(SELECT 1 FROM connections WHERE kind IN ('google_drive','google_drive_storage') AND config->>'grantId'=google_drive_grants.id::text)`.execute(db)).rows[0]
+    if(!target)throw new AppError('GOOGLE_GRANT_NOT_FOUND','Choose a linked Google authorization with the same purpose.',404)
+   }
+   await sql`INSERT INTO google_drive_oauth_states(state_hash,actor,purpose,verifier_secret,expires_at) VALUES(${hash(authorization.state)},${initiator},${requestedPurpose},${this.seal({verifier:authorization.verifier,target})},clock_timestamp()+interval '10 minutes')`.execute(db)
+   await audit(db,initiator,'google.authorization.started',target?.id??null)
   })
   return {authorizationUrl:authorization.authorizationUrl,expiresAt:expiresAt.toISOString()}
  }
@@ -120,24 +151,55 @@ export class GoogleDriveOAuth {
   if(!state)throw invalidState()
   if(input.error!==undefined)throw new AppError('GOOGLE_OAUTH_DENIED','Google authorization was declined. No Drive connection was added.',409)
   if(typeof input.code!=='string'||input.code.length<1||input.code.length>4096||/[\r\n\0]/.test(input.code))throw new AppError('GOOGLE_OAUTH_FAILED','Google did not return a valid authorization code.',400)
-  const {verifier}=this.unseal<{verifier:string}>(state.verifier_secret)
+  const {verifier,target}=this.unseal<{verifier:string;target?:ReconnectTarget}>(state.verifier_secret)
   const tokens=await requestGoogleTokens(configuration,state.purpose,{grant_type:'authorization_code',code:input.code,redirect_uri:configuration.redirectUri,code_verifier:verifier},{fetch:this.options.fetch})
   const id=randomUUID(),claimTicket=opaque('gdc_'),expiresAt=new Date(Date.now()+300000)
-  await sql`INSERT INTO google_drive_grants(id,actor,purpose,scopes,status,secret,claim_hash,claim_expires_at) VALUES(${id},${state.actor},${state.purpose},${JSON.stringify(tokens.scopes)}::jsonb,'pending',${this.seal({refreshToken:tokens.refreshToken,accessToken:tokens.accessToken,expiresAt:tokens.expiresAt})},${hash(claimTicket)},clock_timestamp()+interval '5 minutes')`.execute(this.db)
+  const credentials={refreshToken:tokens.refreshToken,accessToken:tokens.accessToken,expiresAt:tokens.expiresAt}
+  const permissionId=target?(await new GoogleDriveClient({getAccessToken:async()=>tokens.accessToken,signal:AbortSignal.timeout(15000),fetch:this.options.fetch as typeof globalThis.fetch|undefined}).account()).permissionId:undefined
+  await sql`INSERT INTO google_drive_grants(id,actor,purpose,scopes,status,secret,claim_hash,claim_expires_at) VALUES(${id},${state.actor},${state.purpose},${JSON.stringify(tokens.scopes)}::jsonb,'pending',${this.seal({...credentials,target,permissionId})},${hash(claimTicket)},clock_timestamp()+interval '5 minutes')`.execute(this.db)
   return {claimTicket,expiresAt:expiresAt.toISOString()}
  }
  async claim(initiator:string,ticket:string){
   actor(initiator)
   if(typeof ticket!=='string'||!/^gdc_[a-f0-9]{64}$/.test(ticket))throw invalidState()
   return this.db.transaction().execute(async db=>{
-   const row=(await sql<GrantRow>`SELECT * FROM google_drive_grants WHERE actor=${initiator} AND claim_hash=${hash(ticket)} AND status IN ('pending','active') AND revision=1 AND claim_expires_at>clock_timestamp() FOR UPDATE`.execute(db)).rows[0]
-   if(!row)throw invalidState()
-   if(row.status==='active')return publicGrant(row)
+   const claimHash=hash(ticket)
+   const row=(await sql<GrantRow>`SELECT * FROM google_drive_grants WHERE actor=${initiator} AND claim_hash=${claimHash} AND status='pending' AND revision=1 AND claim_expires_at>clock_timestamp() FOR UPDATE`.execute(db)).rows[0]
+   if(!row){
+    // A concurrent claim can move the ticket to the original grant while we wait.
+    const claimed=(await sql<GrantRow>`SELECT * FROM google_drive_grants WHERE actor=${initiator} AND claim_hash=${claimHash} AND status='active' AND claim_expires_at>clock_timestamp()`.execute(db)).rows[0]
+    if(!claimed)throw invalidState()
+    return publicGrant(claimed)
+   }
+   const {target,permissionId,...credentials}=this.unseal<Credentials&{target?:ReconnectTarget;permissionId?:string}>(row.secret)
+   if(target){
+    // Lock folders before the grant, as restore reviews hold folder locks during refresh.
+    const folders=()=>db.selectFrom('connections').where('kind','in',['google_drive','google_drive_storage']).where(sql<boolean>`config->>'grantId'=${target.id}`)
+    const linked=await folders().select(['id','config']).orderBy('id').forUpdate().execute()
+    const grant=(await sql<GrantRow>`SELECT * FROM google_drive_grants WHERE id=${target.id} AND actor=${initiator} AND purpose=${row.purpose} AND revision=${target.revision} AND status IN ('active','reconnect_required') FOR UPDATE`.execute(db)).rows[0]
+    if(!grant||!linked.length||!googleGrantSupports({...grant,status:'active'},row.purpose))throw invalidState()
+    if(!permissionId||linked.some(folder=>folder.config.accountId!==permissionId))throw new AppError('GOOGLE_ACCOUNT_MISMATCH','Choose the original Google account. Existing folders and plans have not changed.',409)
+    const ids=linked.map(folder=>folder.id)
+    // A concurrent create must finish before the grant lock or fail its revision check.
+    if(await folders().where('id','not in',ids).select('id').executeTakeFirst())throw invalidState()
+    const active=await db.selectFrom('runs').select('id').where('status','in',['queued','running','cancelling']).where(eb=>eb.or([eb('source_id','in',ids),eb('storage_id','in',ids),eb('target_id','in',ids)])).executeTakeFirst()
+    if(active)throw new AppError('CONNECTION_BUSY','Wait for the active Drive jobs to finish, then retry this claim.',409)
+    await sql`DELETE FROM google_drive_grants WHERE id=${row.id}`.execute(db)
+    const renewed=(await sql<GrantRow>`UPDATE google_drive_grants SET status='active',revision=revision+1,secret=${this.seal(credentials)},claimed_at=clock_timestamp(),claim_hash=${claimHash},claim_expires_at=${row.claim_expires_at} WHERE id=${grant.id} AND ${row.claim_expires_at}::timestamptz>clock_timestamp() RETURNING *`.execute(db)).rows[0]
+    if(!renewed)throw invalidState()
+    await db.updateTable('connections').set({config:sql<Record<string,unknown>>`jsonb_set(config,'{grantRevision}',to_jsonb(${renewed.revision}::integer))`,revision:sql`revision+1`,updated_at:sql`clock_timestamp()`,check_status:'untested',checked_at:null}).where('id','in',ids).execute()
+    await audit(db,initiator,'google.authorization.reconnected',renewed.id)
+    return publicGrant(renewed)
+   }
    const claimed=(await sql<GrantRow>`UPDATE google_drive_grants SET status='active',claimed_at=clock_timestamp() WHERE id=${row.id} AND claim_expires_at>clock_timestamp() RETURNING *`.execute(db)).rows[0]
    if(!claimed)throw invalidState()
    await audit(db,initiator,'google.authorization.connected',claimed.id)
    return publicGrant(claimed)
   })
+ }
+ async assertCurrent(id:string,revision:number){
+  const result=await sql`SELECT id FROM google_drive_grants WHERE id=${id} AND revision=${revision} AND status='active' FOR SHARE`.execute(this.db)
+  if(!result.rows.length)throw new AppError('DRIVE_RECONNECT_REQUIRED','Drive authorization changed. Review the connection and retry.',409)
  }
  async listGrants(initiator:string){actor(initiator);return(await sql<GrantRow>`SELECT id,actor,purpose,scopes,revision,status,created_at,claimed_at,revoked_at FROM google_drive_grants WHERE actor=${initiator} AND status<>'pending' ORDER BY created_at DESC LIMIT 100`.execute(this.db)).rows.map(publicGrant)}
  async connectedAccounts(){return(await sql<GrantRow>`SELECT id,purpose,scopes,revision,status,created_at,claimed_at,revoked_at FROM google_drive_grants WHERE status IN ('active','reconnect_required') ORDER BY created_at DESC LIMIT 100`.execute(this.db)).rows.map(publicGrant)}

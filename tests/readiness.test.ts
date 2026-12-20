@@ -1,5 +1,17 @@
 import {test,expect} from 'bun:test'
 import {boundedReadiness} from '../server/readiness'
+import {dataCapacity,requireCapacity} from '../server/capacity'
+
+test('the optional shared volume guard fails closed below 8 GiB and on probe errors',async()=>{
+  expect(await dataCapacity('')).toBeNull()
+  const sample=(bavail:number)=>dataCapacity('/synthetic',async()=>({bavail,bsize:1024**3}))
+  const low=await sample(7),ok=await sample(8)
+  expect(()=>requireCapacity(low)).toThrow('8 GiB')
+  expect(()=>requireCapacity(ok)).not.toThrow()
+  const unknown=await dataCapacity('/synthetic',async()=>{throw new Error('probe failed')})
+  expect(unknown?.status).toBe('unknown')
+  expect(()=>requireCapacity(unknown)).toThrow('mount')
+})
 
 test('readiness fails closed and can recover after a metadata error',async()=>{
   let available=false

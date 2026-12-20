@@ -32,8 +32,14 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
   expect(await db.selectFrom('google_drive_folder_requests').select('connection_id').limit(1).execute()).toEqual([]);guarded=true
 
   let codeRequests=0,refreshRequests=0,revokeRequests=0,mode:'rotate'|'preserve'|'invalid'='rotate'
+  let reconnectIdentity='synthetic-account-'+nonce
   const codes=new Map<string,{purpose:GoogleDrivePurpose;challenge:string;wrongScope?:boolean}>(),firstRefresh='synthetic-refresh-'+nonce,rotatedRefresh='synthetic-rotated-'+nonce
   const transport=async(input:Parameters<typeof globalThis.fetch>[0],init?:RequestInit)=>{
+   if(String(input).startsWith('https://www.googleapis.com/drive/v3/about?')){
+    expect(init?.method).toBe('GET')
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-first-access-'+nonce)
+    return Response.json({user:{permissionId:reconnectIdentity}})
+   }
    expect(init?.method).toBe('POST');expect(init?.redirect).toBe('error')
    const form=new URLSearchParams(String(init?.body))
    if(String(input)==='https://oauth2.googleapis.com/revoke'){
@@ -54,8 +60,8 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
    return Response.json({access_token:'synthetic-'+mode+'-access-'+nonce,...(mode==='rotate'?{refresh_token:rotatedRefresh}:{}),token_type:'Bearer',expires_in:3600})
   }
   const oauth=new GoogleDriveOAuth(db,{configuration:()=>configuration,fetch:transport as typeof globalThis.fetch,encryptionKey:key})
-  async function begin(purpose:GoogleDrivePurpose,wrongScope=false){
-   const value=await oauth.start(owner,purpose),authorization=new URL(value.authorizationUrl),state=authorization.searchParams.get('state')!,code=purpose+'-code-'+randomUUID()
+  async function begin(purpose:GoogleDrivePurpose,wrongScope=false,reconnectGrantId?:string){
+   const value=await oauth.start(owner,purpose,reconnectGrantId),authorization=new URL(value.authorizationUrl),state=authorization.searchParams.get('state')!,code=purpose+'-code-'+randomUUID()
    codes.set(code,{purpose,challenge:authorization.searchParams.get('code_challenge')!,wrongScope})
    return {state,code}
   }
@@ -283,6 +289,31 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
    expect((await db.selectFrom('outbox').select('run_id').execute())).toHaveLength(0)
    expect((await db.selectFrom('target_blocks').select('target_id').execute())).toHaveLength(0)
   }finally{await reviewMcp.close();reviewProvider.mockRestore();configure.mockRestore()}
+  const folders=()=>db.selectFrom('connections').selectAll().where('id','in',[...ownedConfiguredIds,driveTargetId]).orderBy('id').execute()
+  const before=await folders()
+  expect(before).toHaveLength(3)
+  await expect(oauth.start(other,'account',combined.id)).rejects.toMatchObject({code:'GOOGLE_GRANT_NOT_FOUND'})
+  await expect(oauth.start(owner,'source',combined.id)).rejects.toMatchObject({code:'GOOGLE_GRANT_NOT_FOUND'})
+  await expect(oauth.completeCallback(await begin('account',true,combined.id))).rejects.toMatchObject({code:'GOOGLE_SCOPE_MISMATCH'})
+  reconnectIdentity='wrong-account-'+nonce
+  const mismatch=await oauth.completeCallback(await begin('account',false,combined.id))
+  await expect(oauth.claim(owner,mismatch.claimTicket)).rejects.toMatchObject({code:'GOOGLE_ACCOUNT_MISMATCH'})
+  expect(await folders()).toEqual(before)
+  await expect(oauth.grant(combined.id)).rejects.toMatchObject({code:'GOOGLE_RECONNECT_REQUIRED'})
+  reconnectIdentity='synthetic-account-'+nonce
+  const stale=await oauth.completeCallback(await begin('account',false,combined.id))
+  const renewal=await oauth.completeCallback(await begin('account',false,combined.id))
+  await expect(oauth.claim(other,renewal.claimTicket)).rejects.toMatchObject({code:'GOOGLE_OAUTH_STATE'})
+  const [renewed,repeated]=await Promise.all([oauth.claim(owner,renewal.claimTicket),oauth.claim(owner,renewal.claimTicket)])
+  expect(renewed).toMatchObject({id:combined.id,revision:3,purpose:'account',status:'active'})
+  expect(repeated).toEqual(renewed)
+  expect(await oauth.claim(owner,renewal.claimTicket)).toEqual(renewed)
+  await expect(oauth.claim(owner,stale.claimTicket)).rejects.toMatchObject({code:'GOOGLE_OAUTH_STATE'})
+  await expect(oauth.assertCurrent(combined.id,1)).rejects.toMatchObject({code:'DRIVE_RECONNECT_REQUIRED'})
+  await oauth.assertCurrent(combined.id,renewed.revision)
+  expect(await oauth.accessToken(combined.id,'storage')).toBe('synthetic-first-access-'+nonce)
+  expect((await folders()).map(({id,revision,config,check_status})=>({id,revision,config,check_status}))).toEqual(before.map(({id,revision,config})=>({id,revision:revision+1,config:{...config,grantRevision:3},check_status:'untested'})))
+  expect(await db.selectFrom('audit_events').select('id').where('subject_id','=',combined.id).where('action','=','google.authorization.reconnected').execute()).toHaveLength(1)
   console.log('Google Drive isolated-PG proof: OAuth replay/expiry/actor/scopes/refresh/revocation and portable full-SHA atomic import/idempotency passed; no Google network or native target writes.')
  }finally{
   if(guarded){

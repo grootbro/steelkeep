@@ -17,6 +17,7 @@ import {createEngineAdapter,engineKinds} from './engines'
 import {runControl} from './engines/execution'
 import {createSourceLockHooks} from './source-locks'
 import {storageBackupFailure} from './storage-errors'
+import {dataCapacity,requireCapacity} from './capacity'
 
 export const isRetryableBackupError=(error:unknown)=>error instanceof AppError&&error.code==='STORAGE_UNAVAILABLE'
 
@@ -30,6 +31,7 @@ export async function fileSha256(path:string,signal:AbortSignal){
 }
 
 export async function workingDirectory(){
+  requireCapacity(await dataCapacity())
   const dir=await mkdtemp(join(tmpdir(),'steelkeep-'))
   try{
     await chmod(dir,0o700)
