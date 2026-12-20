@@ -39,10 +39,32 @@ recipe installs both client families; that changed recipe has not been rebuilt b
 this proof. The Alpine alternative remains PG17-only unless separately provisioned
 and qualified.
 
-Existing boundaries remain: no non-plpgsql extensions, foreign tables or large
-objects; at most500 tables and2GiB per archive; MVCC snapshot with changing sequence
-state refusing publication; a dedicated restricted empty target; no source overwrite.
-Native client18 support does not waive those schema and consistency checks.
+Limits remain at 500 tables and 2 GiB per archive. Foreign tables and large
+objects are excluded. Changing sequence state during capture refuses publication.
+Recovery requires a separate, empty target and a dedicated restricted role.
+
+## Optional pg_trgm profile
+
+Steelkeep accepts stock `pg_trgm` version 1.6 in the `public` schema as the only
+additional extension alongside `plpgsql`. The manifest covers the extension name,
+schema and version, as well as the application index definitions. Earlier
+extension-free archives retain their original manifest format.
+
+Provision the matching PostgreSQL extension package on the target **server**.
+Leave the target **database** empty, including extensions other than `plpgsql`.
+The restore role needs `CREATE` on the database and on `public`. Restrict schema
+creation privileges in `public` to the schema owner and the restore role.
+Steelkeep checks the server's [available extension versions](https://www.postgresql.org/docs/17/view-pg-available-extension-versions.html)
+for a trusted 1.6 default, then compares the archive extension list with the
+manifest. The native restore installs the extension in its single transaction.
+Only use trusted sources and archives. PostgreSQL runs [extension installation
+scripts](https://www.postgresql.org/docs/17/sql-createextension.html) on the target.
+
+The [native qualification workflow](../.github/workflows/postgres-native.yml)
+includes separate plain and trigram cases on both majors. Trigram cases restore
+a GIN index, execute a similarity query, and check rejection of additional
+extensions, a different schema, unsafe schema grants and inconsistent archive
+metadata. The November checkpoint above predates these cases.
 
 ## Verified Linux amd64 client bundle
 

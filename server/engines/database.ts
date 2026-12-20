@@ -16,6 +16,12 @@ import type {Engine,Manifest,Identity} from './types'
 const pgName=(s:string)=>'"'+s.replaceAll('"','""')+'"'
 const myName=(s:string)=>'`'+s.replaceAll('`','``')+'`'
 export const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const trigramProfile=digest([['pg_trgm','public','1.6']])
+export function requiresPgTrgm(manifest:Manifest){
+  if(!Object.hasOwn(manifest.objects,'extensions'))return false
+  if(manifest.objects.extensions!==trigramProfile)throw new AppError('UNSUPPORTED_SCHEMA','Unsupported PostgreSQL extension profile in this archive.')
+  return true
+}
 const fail=(code:string,message:string):never=>{throw new AppError(code,message)}
 const checkSignal=(signal?:AbortSignal)=>{if(signal?.aborted)fail('CANCELLED','Operation cancelled.')}
 
@@ -186,7 +192,7 @@ export class DatabaseSession {
     ) AS objects`)
     return Number(row.objects)===0
   }
-  async restrictedRestoreRole(){
+  async restrictedRestoreRole(expected?:Manifest){
     if(this.engine==='postgres'){
       const [role]=await this.query('SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=current_user')
       if(!role||Object.values(role).some(Boolean))fail('UNSAFE_TARGET_ROLE','Use a dedicated restore role without superuser, create-database, create-role or replication privileges.')
@@ -194,6 +200,16 @@ export class DatabaseSession {
       if(memberships.length)fail('UNSAFE_TARGET_ROLE','The dedicated restore role must not inherit privileges from other roles.')
       const [schema]=await this.query("SELECT has_schema_privilege(current_user,'public','CREATE') AS can_create")
       if(!schema.can_create)fail('TARGET_PERMISSIONS','The dedicated restore role needs CREATE on the empty target public schema.')
+      if(expected&&requiresPgTrgm(expected)){
+        // pg_dump leaves the extension version implicit. Only accept the matching trusted default.
+        const [profile]=await this.query("SELECT 1 FROM pg_available_extensions e JOIN pg_available_extension_versions v ON v.name=e.name AND v.version=e.default_version WHERE e.name='pg_trgm' AND e.default_version='1.6' AND v.trusted AND v.relocatable AND coalesce(cardinality(v.requires),0)=0")
+        if(!profile)fail('UNSUPPORTED_SCHEMA','The target server needs the trusted pg_trgm 1.6 package as its default version.')
+        const [permissions]=await this.query(`SELECT has_database_privilege(current_database(),'CREATE') AS allowed,
+          EXISTS(SELECT 1 FROM pg_namespace n,aclexplode(n.nspacl) a
+            WHERE n.nspname='public' AND a.privilege_type='CREATE'
+            AND a.grantee NOT IN (n.nspowner,(SELECT oid FROM pg_roles WHERE rolname=current_user))) AS shared`)
+        if(!permissions.allowed||permissions.shared)fail('TARGET_PERMISSIONS','Use a dedicated empty target with database CREATE and a private public schema for pg_trgm.')
+      }
       return
     }
     const partialRevokes=await this.mysqlPartialRevokes(),grants=await this.mysqlGrants()
@@ -232,11 +248,14 @@ export class DatabaseSession {
     if(tables.length>500)fail('RESOURCE_LIMIT','This release limits a backup to 500 tables.')
     const foreign=await this.query(`SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE ${namespace} AND c.relkind='f' LIMIT 1`)
     if(foreign.length)fail('UNSUPPORTED_SCHEMA','Foreign tables require an external data recovery strategy and are not supported yet.')
-    const extensions=await this.query("SELECT extname FROM pg_extension WHERE extname<>'plpgsql' LIMIT 1")
-    if(extensions.length)fail('UNSUPPORTED_SCHEMA','This release requires an extension-free PostgreSQL source apart from plpgsql. Extension-specific restore and validation are not yet implemented.')
+    const extensions=await this.query("SELECT e.extname,n.nspname,e.extversion,e.extconfig IS NOT NULL AS configured FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname<>'plpgsql' LIMIT 2")
+    const profile=extensions.map(e=>[e.extname,e.nspname,e.extversion])
+    if(extensions.length&&(extensions[0].configured||digest(profile)!==trigramProfile))fail('UNSUPPORTED_SCHEMA','Only pg_trgm 1.6 in public is supported in addition to plpgsql.')
     const largeObjects=await this.query('SELECT oid FROM pg_largeobject_metadata LIMIT 1')
     if(largeObjects.length)fail('UNSUPPORTED_SCHEMA','PostgreSQL large objects require separate recovery validation and are not supported in this release. Bytea columns are supported.')
     const objects:Record<string,unknown>={
+      // Omit the key for existing extension-free manifests.
+      ...(extensions.length?{extensions:profile}:{}),
       schemas:await this.query(`SELECT n.nspname AS name FROM pg_namespace n WHERE ${namespace} ORDER BY n.nspname`),
       columns:await this.query(`SELECT n.nspname AS schema,c.relname AS table_name,a.attname AS name,(row_number() OVER (PARTITION BY c.oid ORDER BY a.attnum))::integer AS attnum,format_type(a.atttypid,a.atttypmod) AS type,a.attnotnull,a.attidentity,a.attgenerated,pg_get_expr(d.adbin,d.adrelid) AS default_value FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE ${namespace} AND c.relkind IN ('r','p','m','c') AND a.attnum>0 AND NOT a.attisdropped ORDER BY n.nspname,c.relname,a.attnum`),
       constraints:await this.query(`SELECT n.nspname AS schema,c.relname AS table,k.conname AS name,pg_get_constraintdef(k.oid,true) AS definition FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE ${namespace} ORDER BY n.nspname,c.relname,k.conname`),

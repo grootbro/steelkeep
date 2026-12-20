@@ -8,6 +8,11 @@ slots. [Drive reconnection](google-drive.md) preserves linked plans, and the
 [Connection checks](connectivity-roadmap.md#local-worker-checks) report web
 and local worker access independently in the connection profile, REST and MCP.
 
+**Servers** uses separate outbound Linux workers for selected folders. See
+[file backup and offline recovery](server-file-recovery.md) for credentials,
+limits and a restore walkthrough. These workers receive only assigned folder aliases.
+Native database operations still run on the installation worker.
+
 The features below describe the implementation in this repository. Each test result
 applies to the recorded revision, provider, engine and environment. See the
 [acceptance ledger](acceptance.md), [engine profiles](engine-profiles.md) and

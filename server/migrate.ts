@@ -164,6 +164,28 @@ try {
       await sql`CREATE INDEX worker_probes_pending ON worker_probes(requested_at) WHERE status='queued'`.execute(trx)
       await sql`INSERT INTO steelkeep_migrations(version) VALUES(16)`.execute(trx)
     }
+    if(!versions.has(17)){
+      await sql`CREATE TABLE file_workers(
+        id uuid PRIMARY KEY,name text NOT NULL,token_hash text UNIQUE,roots text[] NOT NULL DEFAULT '{}',
+        version text,heartbeat_at timestamptz,revoked_at timestamptz,created_at timestamptz NOT NULL DEFAULT now()
+      )`.execute(trx)
+      await sql`CREATE TABLE file_plans(
+        id uuid PRIMARY KEY,name text NOT NULL,worker_id uuid NOT NULL REFERENCES file_workers,
+        root text NOT NULL,storage_id uuid NOT NULL REFERENCES connections,cron text,timezone text NOT NULL,
+        enabled boolean NOT NULL DEFAULT true,next_due timestamptz,created_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE(worker_id,root,storage_id)
+      )`.execute(trx)
+      await sql`CREATE TABLE file_jobs(
+        id uuid PRIMARY KEY,plan_id uuid NOT NULL REFERENCES file_plans,request_key text NOT NULL,
+        status text NOT NULL CHECK(status IN ('queued','running','uploading','succeeded','failed','interrupted','skipped')),
+        created_at timestamptz NOT NULL DEFAULT now(),due_at timestamptz,finished_at timestamptz,
+        lease_hash text,expires_at timestamptz,deadline timestamptz,error_code text,
+        file_id text,sha256 text,size integer,UNIQUE(plan_id,request_key)
+      )`.execute(trx)
+      await sql`CREATE UNIQUE INDEX file_job_active ON file_jobs(plan_id) WHERE status IN ('queued','running','uploading')`.execute(trx)
+      await sql`CREATE INDEX file_job_recent ON file_jobs(created_at DESC)`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(17)`.execute(trx)
+    }
   })
   console.log('Steelkeep metadata schema ready')
 } finally { await db.destroy() }

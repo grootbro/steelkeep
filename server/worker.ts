@@ -6,6 +6,7 @@ import pino from 'pino'
 import {connectDb,type Schema} from './db'
 import {Services} from './services'
 import {scheduleDue} from './scheduler'
+import {scheduleFiles} from './server-files'
 import {config} from './config'
 import {executeBackup,isRetryableBackupError} from './backup'
 import {executeRestore} from './restore'
@@ -146,6 +147,7 @@ async function dispatch(){
   if(dispatching||closing)return;dispatching=true
   try{
     await scheduleDue(services)
+    await scheduleFiles(db).catch(()=>log.error('File scheduling failed. Pending slots retained.'))
     await db.transaction().execute(async trx=>{
       const rows=await trx.selectFrom('outbox').selectAll().where('dispatched_at','is',null).forUpdate().skipLocked().limit(20).execute()
       for(const row of rows){
