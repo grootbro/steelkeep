@@ -49,12 +49,19 @@ test('HTTP redirect is refused, provider refusal sanitized and ambiguous acknowl
 })
 test('SMTP absolute cancellation destroys an in-flight socket without waiting for idle timeout',async()=>{
  const {createServer}=await import('node:net'),sockets=new Set<import('node:net').Socket>()
- const sink=createServer(socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.write('220 synthetic stalled SMTP\r\n');socket.on('data',()=>{})})
+ const controller=new AbortController()
+ let started=0
+ const sink=createServer(socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.write('220 synthetic stalled SMTP\r\n');socket.once('data',()=>{
+  // Start the deadline at the SMTP handshake, after the cold import and connect.
+  started=Date.now()
+  AbortSignal.timeout(100).addEventListener('abort',()=>controller.abort(),{once:true})
+ })})
  await new Promise<void>(resolve=>sink.listen(0,'127.0.0.1',resolve));const address=sink.address();if(!address||typeof address==='string')throw new Error('Expected loopback SMTP socket.')
  const previous=process.env.STEELKEEP_ALLOWED_HOSTS;process.env.STEELKEEP_ALLOWED_HOSTS='127.0.0.1'
- const started=Date.now()
  try{
-  await expect(sendNotification('email',{host:'127.0.0.1',port:address.port,tls:'none',from:'backup@example.test',to:['owner@example.test']},{},message,delivery,AbortSignal.timeout(100))).rejects.toMatchObject({outcome:'uncertain',code:'NOTIFICATION_SMTP_UNCERTAIN'})
+  await expect(sendNotification('email',{host:'127.0.0.1',port:address.port,tls:'none',from:'backup@example.test',to:['owner@example.test']},{},message,delivery,controller.signal)).rejects.toMatchObject({outcome:'uncertain',code:'NOTIFICATION_SMTP_UNCERTAIN'})
+  expect(started).toBeGreaterThan(0)
+  expect(controller.signal.aborted).toBe(true)
   expect(Date.now()-started).toBeLessThan(1000)
   const deadline=Date.now()+500;while(sockets.size&&Date.now()<deadline)await Bun.sleep(5)
   expect(sockets.size).toBe(0)
