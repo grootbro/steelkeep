@@ -24,6 +24,7 @@ import {AgentServices,audit} from './agents'
 import {authenticateRequest,authorize,type Principal} from './auth'
 import {RetentionServices,retainedPlanDto} from './retention'
 import {NotificationServices} from './notifications'
+import {WorkerProbes} from './worker-probes'
 import {ConnectionHistoryServices} from './connection-history'
 import {ArtifactCommentServices} from './artifact-comments'
 import {ArtifactDownloadServices,type DownloadOpen} from './artifact-downloads'
@@ -97,6 +98,7 @@ function validateConnectionUpdate(input:ConnectionUpdateInput){
 }
 
 export class Services {
+ readonly workerProbes:WorkerProbes
  readonly agents:AgentServices
  readonly retention:RetentionServices
  readonly notifications:NotificationServices
@@ -104,7 +106,7 @@ export class Services {
  readonly artifactComments:ArtifactCommentServices
  readonly artifactDownloads:ArtifactDownloadServices
  readonly artifactDeletions:ArtifactDeletionServices
- constructor(public db:Kysely<Schema>,public oauthDb:Kysely<Schema>=db){this.agents=new AgentServices(db);this.retention=new RetentionServices(db);this.notifications=new NotificationServices(db);this.connectionHistory=new ConnectionHistoryServices(db);this.artifactComments=new ArtifactCommentServices(db);this.artifactDeletions=new ArtifactDeletionServices(db);this.artifactDownloads=new ArtifactDownloadServices(db,(artifact,signal)=>this.openArtifactDownload(artifact,signal))}
+ constructor(public db:Kysely<Schema>,public oauthDb:Kysely<Schema>=db){this.workerProbes=new WorkerProbes(db,(row,signal)=>this.probeConnection(row,signal));this.agents=new AgentServices(db);this.retention=new RetentionServices(db);this.notifications=new NotificationServices(db);this.connectionHistory=new ConnectionHistoryServices(db);this.artifactComments=new ArtifactCommentServices(db);this.artifactDeletions=new ArtifactDeletionServices(db);this.artifactDownloads=new ArtifactDownloadServices(db,(artifact,signal)=>this.openArtifactDownload(artifact,signal))}
  protected openArtifactDownload:DownloadOpen=async(artifact,signal)=>openStoredArchive(this.db,await this.connection(artifact.storage_id),artifact.object_key,signal)
  authenticate(request:Request){return authenticateRequest(request,this.db)}
  sourceBlocks(){return this.db.selectFrom('source_blocks').innerJoin('runs','runs.id','source_blocks.run_id').innerJoin('connections','connections.id','runs.source_id')
@@ -265,18 +267,21 @@ export class Services {
    return {id,deleted:true as const}
   })
  }
- protected async probeConnection(row:ConnectionRow){
+ protected async probeConnection(row:ConnectionRow,cancel?:AbortSignal){
+  const deadline=AbortSignal.timeout(isStorageKind(row.kind)?10000:30000)
+  const signal=cancel?AbortSignal.any([cancel,deadline]):deadline
+  signal.throwIfAborted()
   if(row.config.importedArchive)throw new AppError('IMPORTED_SOURCE_OFFLINE','This is an imported archive identity, not a live connection. Add a new connection to capture another backup.')
   if(row.kind==='google_drive_storage'){
-   const client=driveClient(this.db,row,AbortSignal.timeout(10000)),folder=await client.metadata(String(row.config.folderId));if(folder.trashed||folder.mimeType!=='application/vnd.google-apps.folder')throw new AppError('INVALID_DRIVE_FOLDER','Storage folder is unavailable.')
+   const client=driveClient(this.db,row,signal),folder=await client.metadata(String(row.config.folderId));if(folder.trashed||folder.mimeType!=='application/vnd.google-apps.folder')throw new AppError('INVALID_DRIVE_FOLDER','Storage folder is unavailable.')
   }else if(row.kind==='s3'){
-   const client=storageClient(row.config as StorageConfig,unseal<S3Secret>(row.secret));try{await client.send(new HeadBucketCommand({Bucket:(row.config as StorageConfig).bucket}),{abortSignal:AbortSignal.timeout(10000)})}finally{client.destroy()}
+   const client=storageClient(row.config as StorageConfig,unseal<S3Secret>(row.secret));try{await client.send(new HeadBucketCommand({Bucket:(row.config as StorageConfig).bucket}),{abortSignal:signal})}finally{client.destroy()}
   }else{
-   const {createEngineAdapter}=await import('./engines/index')
    if(!isSourceKind(row.kind))throw new AppError('INVALID_SOURCE','Unsupported source.')
-   const client=createBackupAdapter(row.kind,{config:row.config,secret:unseal<Record<string,unknown>>(row.secret),signal:AbortSignal.timeout(30000)},this.db)
+   const client=createBackupAdapter(row.kind,{config:row.config,secret:unseal<Record<string,unknown>>(row.secret),signal},this.db)
    try{await client.connect()}finally{await client.close()}
   }
+  signal.throwIfAborted()
  }
  async testConnection(id:string){
   const row=await this.connection(id)

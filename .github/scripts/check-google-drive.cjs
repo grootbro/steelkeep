@@ -46,7 +46,7 @@ async function seed() {
       (SELECT count(*)::int FROM owner_account) AS owners,
       (SELECT count(*)::int FROM runs) AS runs,
       (SELECT count(*)::int FROM artifacts) AS artifacts`)).rows[0]
-    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 15, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
+    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 16, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
     const rows = [
       { id: sourceConnection, name: 'Synthetic work documents', kind: 'google_drive', folder: sourceFolder, purpose: 'source' },
       { id: currentStorage, name: 'Synthetic Drive archive storage', kind: 'google_drive_storage', folder: archiveFolder, purpose: 'storage' },
@@ -184,6 +184,7 @@ async function installSyntheticGoogle(context) {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method()
     const fulfill = (value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) })
     if (path === '/api/v1/me' && method === 'GET') { await delay(250); return route.continue() }
+    if (path === '/api/v1/connections/' + currentStorage + '/worker-probe' && method === 'POST') return route.continue()
     if (path === '/api/v1/google-drive/status') return fulfill({ configured: true, redirectUri: base + '/api/v1/google-drive/oauth/callback', sourceScope: 'https://www.googleapis.com/auth/drive.readonly', restoreScope: 'https://www.googleapis.com/auth/drive.file', ownerAccess: observed.ownerAccess })
     if (path === '/api/v1/google-drive/grants') return fulfill(grants)
     if (path === '/api/v1/google-drive/oauth/claim' && method === 'POST') {
@@ -409,6 +410,18 @@ async function workflows(page, observed) {
   assert.deepEqual(observed.authorizations[1], { purpose: 'storage', reconnectGrantId: grants.find(g => g.purpose === 'storage').id })
   assert.equal(observed.authorizations.length, 2)
   checks.push('explicit-reconnect-targets-the-existing-storage-grant')
+  // The isolated UI fixture has no executor. Queue a check without contacting Google.
+  await page.goto(base + '/connections/' + currentStorage, { waitUntil: 'domcontentloaded' })
+  const profile = page.locator('.profile-check')
+  await profile.getByRole('button', { name: 'Test from API', exact: true }).waitFor()
+  const queued = page.waitForResponse(response => response.url().endsWith('/worker-probe') && response.request().method() === 'POST')
+  await profile.getByRole('button', { name: 'Test from worker', exact: true }).click()
+  const accepted = await queued
+  assert.equal(accepted.status(), 202)
+  assert.equal((await accepted.json()).probe.status, 'queued')
+  await profile.getByText(/Requested /).waitFor()
+  assert.ok(await profile.getByRole('button', { name: 'Test from API', exact: true }).isEnabled())
+  checks.push('queued-worker-check-independent-from-api')
 }
 
 async function main() {

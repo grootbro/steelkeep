@@ -33,8 +33,10 @@ let retentionTimer:ReturnType<typeof setInterval>|undefined,retentionDone:Promis
 const retentionAbort=new AbortController()
 let notificationTimer:ReturnType<typeof setInterval>|undefined,notificationDone:Promise<void>|undefined
 const notificationAbort=new AbortController()
+let probeTimer:ReturnType<typeof setInterval>|undefined,probeDone:Promise<void>|undefined
+const probeAbort=new AbortController()
 lock.on('error',()=>{
-  ownershipLost=true;active?.controller.abort();retentionAbort.abort();notificationAbort.abort()
+  ownershipLost=true;active?.controller.abort();retentionAbort.abort();notificationAbort.abort();probeAbort.abort()
   log.error('Execution ownership connection lost; stopping native processes')
   void stop()
 })
@@ -54,6 +56,8 @@ await db.transaction().execute(async trx=>{
   await trx.insertInto('worker_state').values({singleton:true,epoch,heartbeat_at:null}).onConflict(c=>c.column('singleton').doUpdateSet({epoch,started_at:sql`now()`,heartbeat_at:null})).execute()
   await recoverRetentionClaims(trx,epoch)
   await recoverNotificationClaims(trx,epoch)
+  await trx.updateTable('worker_probes').set({status:'failed',error_code:'WORKER_INTERRUPTED',finished_at:sql`clock_timestamp()`})
+    .where('status','=','running').where('expires_at','>',sql<Date>`clock_timestamp()`).execute()
   const interrupted=await trx.updateTable('runs').set({status:'interrupted',phase:'interrupted',error_code:'WORKER_INTERRUPTED',error_message:'The previous worker stopped before confirming completion. Review the operation; restore targets remain reserved.',finished_at:sql`now()`}).where('status','in',['running','cancelling']).returning('id').execute()
   for(const run of interrupted)await trx.insertInto('events').values({run_id:run.id,phase:'interrupted',message:'Worker restart detected an unknown execution outcome. Automatic replay is blocked.'}).execute()
   const pending=await trx.selectFrom('runs').innerJoin('outbox','outbox.run_id','runs.id').select('runs.id').where('runs.status','=','queued').where('runs.cancel_requested','=',false).where('runs.execution_token','is',null).where('outbox.dispatched_at','is not',null).execute()
@@ -185,13 +189,21 @@ function notificationTick(){
   notificationDone=processNotification(db,epoch,notificationAbort.signal).then(()=>{}).catch(()=>log.error('Notification tick failed; durable delivery state retained')).finally(()=>{notificationDone=undefined})
 }
 notificationTick();notificationTimer=setInterval(notificationTick,1000)
+function probeTick(){
+  if(closing||ownershipLost||probeDone)return
+  probeDone=services.workerProbes.processNext(epoch,probeAbort.signal)
+    .catch(()=>log.error('Worker connection check could not be recorded'))
+    .finally(()=>{probeDone=undefined})
+}
+probeTick();probeTimer=setInterval(probeTick,1000)
 log.info('Worker ready; one native operation per installation')
 
 function stop(){
   return stopping??=(async()=>{
     closing=true;clearInterval(dispatchTimer);clearInterval(workerHeartbeatTimer);clearInterval(retentionTimer);clearInterval(notificationTimer);active?.controller.abort();retentionAbort.abort();notificationAbort.abort()
     // Native tool runner resolves only after the process group exits. Do not transfer ownership early.
-    await Promise.all([active?.done,workerHeartbeatDone,retentionDone,notificationDone])
+    clearInterval(probeTimer);probeAbort.abort()
+    await Promise.all([active?.done,workerHeartbeatDone,retentionDone,notificationDone,probeDone])
     await boss.stop({graceful:true,timeout:15000})
     if(!ownershipLost){
       await db.updateTable('worker_state').set({heartbeat_at:null}).where('singleton','=',true).where('epoch','=',epoch).execute().catch(()=>log.warn('Worker heartbeat could not be cleared'))
