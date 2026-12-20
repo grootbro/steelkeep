@@ -400,6 +400,15 @@ async function workflows(page, observed) {
   assert.equal(new URL(observed.googleNavigation[0]).searchParams.get('redirect_uri'), base + '/api/v1/google-drive/oauth/callback')
   assert.equal(observed.unexpectedWrites.length, 0)
   checks.push('explicit-combined-account-oauth-to-synthetic-google-boundary')
+  await page.goto(base + '/connections', { waitUntil: 'domcontentloaded' })
+  dialog = await openDrive(page)
+  await dialog.getByText('Manage connected accounts', { exact: true }).click()
+  const linked = dialog.locator('.google-drive-linked .google-drive-authorize').filter({ hasText: 'Synthetic Drive archive storage' })
+  await linked.getByRole('button', { name: 'Reconnect', exact: true }).click()
+  await page.waitForURL('https://accounts.google.com/**')
+  assert.deepEqual(observed.authorizations[1], { purpose: 'storage', reconnectGrantId: grants.find(g => g.purpose === 'storage').id })
+  assert.equal(observed.authorizations.length, 2)
+  checks.push('explicit-reconnect-targets-the-existing-storage-grant')
 }
 
 async function main() {

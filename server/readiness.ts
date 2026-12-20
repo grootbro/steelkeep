@@ -1,5 +1,6 @@
 import {sql,type Kysely} from 'kysely'
 import {metadataSchemaVersion,type Schema} from './db'
+import {dataCapacity} from './capacity'
 
 export function boundedReadiness(check:()=>Promise<boolean>,timeoutMs=1200){
   let pending:Promise<boolean>|undefined
@@ -24,5 +25,5 @@ export async function workerStatus(db:Kysely<Schema>){
     sql<boolean>`heartbeat_at BETWEEN clock_timestamp() - interval '30 seconds' AND clock_timestamp()`.as('fresh')
   ]).where('singleton','=',true).executeTakeFirst()
   const heartbeatAt=row?.heartbeat_at?.toISOString()??null
-  return {status:heartbeatAt===null?'offline' as const:row?.fresh?'online' as const:'stale' as const,heartbeatAt}
+  return {status:heartbeatAt===null?'offline' as const:row?.fresh?'online' as const:'stale' as const,heartbeatAt,dataVolume:await dataCapacity()}
 }

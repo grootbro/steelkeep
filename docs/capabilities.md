@@ -1,5 +1,10 @@
 # Steelkeep capabilities
 
+The Plans view reports schedule coverage, the last recorded slot and the latest
+retained snapshot per plan. [Failure channels](notifications.md) can report skipped
+slots. [Drive reconnection](google-drive.md) preserves linked plans, and the
+[optional data volume guard](architecture.md) checks space before native work.
+
 The features below describe the implementation in this repository. Each test result
 applies to the recorded revision, provider, engine and environment. See the
 [acceptance ledger](acceptance.md), [engine profiles](engine-profiles.md) and

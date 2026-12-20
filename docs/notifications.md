@@ -1,6 +1,20 @@
 # Notifications
 
-Configuration → Notifications manages installation-wide channels for new backup and restore outcomes. Supported channel types are SMTP email, Slack webhook, Discord bot, Discord webhook, Microsoft Teams webhook, Telegram, Pushover, Gotify and a generic JSON webhook. Each channel has success/failure policies and a separate automatic-delivery switch, disabled by default. Failure includes failed, interrupted and cancelled operations. Creating, enabling or editing a channel does not replay historical jobs.
+Configuration → Notifications manages installation-wide channels for new backup and restore outcomes. Supported channel types are SMTP email, Slack webhook, Discord bot, Discord webhook, Microsoft Teams webhook, Telegram, Pushover, Gotify and a generic JSON webhook. Each channel has success/failure policies and a separate automatic-delivery switch, disabled by default. Failure includes failed, interrupted and cancelled operations and skipped scheduled backups. Creating, enabling or editing a channel does not replay historical events.
+
+## Skipped backups
+
+Enable automatic delivery and failure alerts to hear about missed starts. The scheduler queues one delivery per matching channel when it records a skipped slot. It records the pending slot when it resumes after downtime, then advances to the next future occurrence. A stopped worker cannot deliver an alert until it returns.
+
+| Outcome | What to check |
+| --- | --- |
+| `skipped_missed` | The scheduler was over 60 seconds late. Check worker availability and database load. |
+| `skipped_overlap` | A queued, running or cancelling job already held the source. Check Jobs and stagger schedules. |
+| `skipped_source_blocked` | Inspect the source lock and reconcile its owner before scheduling another backup. |
+
+No job is created for a skip. REST and MCP delivery history report `event: "failure"`, `runId: null` and a `schedule` object with `planId`, `dueAt` (UTC) and `outcome`. The delivery status tracks provider acknowledgement separately. Generic webhook bodies include `planId`, `dueAt` and the skip reason in `status`. Deduplicate attempts by `deliveryId`.
+
+## Permissions and delivery
 
 `read` can inspect public channel configuration, delivery records and attempt details. `configure` is required to create, edit, remove, test or retry a channel. REST, OpenAPI and MCP expose the same services. Credentials and sensitive destination URLs are sealed at rest, omitted from public responses and never echoed into the editor; blank secret fields preserve existing values. Editing uses the current channel revision. Removing a channel preserves delivery history.
 

@@ -29,6 +29,18 @@ export function planAnchor(input:Input,key:Buffer):Anchor|undefined{
 const named=sql<string>`lower(p.name) COLLATE "C"`
 const createdAnchor=sql<string>`to_char(p.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('_cursor_created_at')
 const dueAnchor=sql<string|null>`to_char(p.next_due AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('_cursor_next_due')
+// Keep the page independent of the dashboard's capped job and snapshot arrays.
+const latestSnapshot=sql<{created_at:string;availability:string}|null>`(
+ SELECT json_build_object('created_at',to_char(a.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'availability',a.availability)
+ FROM runs r JOIN artifacts a ON a.id=r.artifact_id AND a.run_id=r.id
+ WHERE r.plan_id=p.id AND r.type='backup' AND r.status='succeeded' AND a.deletion_state='active'
+ ORDER BY a.created_at DESC,a.id DESC LIMIT 1
+)`.as('latest_snapshot')
+const latestOccurrence=sql<{due_at:string;outcome:string;run_id:string|null;status:string|null}|null>`(
+ SELECT json_build_object('due_at',to_char(o.due_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'outcome',o.outcome,'run_id',o.run_id,'status',r.status)
+ FROM schedule_occurrences o LEFT JOIN runs r ON r.id=o.run_id
+ WHERE o.plan_id=p.id ORDER BY o.due_at DESC LIMIT 1
+)`.as('latest_occurrence')
 export class PlanHistoryServices{
  constructor(readonly db:Kysely<Schema>){}
  async browse(value:unknown){
@@ -46,7 +58,7 @@ export class PlanHistoryServices{
    if(input.retentionMode)filtered=filtered.where(sql<boolean>`p.retention_policy->>'mode'=${input.retentionMode}`)
    if(input.search){const pattern='%'+input.search.replace(/[!%_]/g,char=>'!'+char)+'%';filtered=filtered.where(eb=>eb.or([sql<boolean>`p.name ILIKE ${pattern} ESCAPE '!'`,sql<boolean>`s.name ILIKE ${pattern} ESCAPE '!'`,sql<boolean>`v.name ILIKE ${pattern} ESCAPE '!'`]))}
    const count=await filtered.select(sql<number>`count(*)::int`.as('n')).executeTakeFirstOrThrow()
-   let page=filtered.selectAll('p').select(['s.name as source_name','v.name as storage_name','s.kind as source_kind',createdAnchor,dueAnchor,named.as('_cursor_name')])
+   let page=filtered.selectAll('p').select(['s.name as source_name','v.name as storage_name','s.kind as source_kind',latestSnapshot,latestOccurrence,createdAnchor,dueAnchor,named.as('_cursor_name')])
    if(anchor){
     if(input.order==='next_due')page=page.where(anchor.nextDue===null?sql<boolean>`p.next_due IS NULL AND p.id>${anchor.id}::uuid`:sql<boolean>`(p.next_due IS NULL OR (p.next_due,p.id)>(${anchor.nextDue}::timestamptz,${anchor.id}::uuid))`)
     else page=page.where(byName?sql<boolean>`(lower(p.name) COLLATE "C",p.id) ${sql.raw(descending?'<':'>')} (${anchor.name}::text COLLATE "C",${anchor.id}::uuid)`:sql<boolean>`(p.created_at,p.id) ${sql.raw(descending?'<':'>')} (${anchor.createdAt}::timestamptz,${anchor.id}::uuid)`)
@@ -56,7 +68,7 @@ export class PlanHistoryServices{
    const rows=await page.orderBy('p.id',direction).limit(input.limit+1).execute(),items=rows.slice(0,input.limit),last=items.at(-1)
    return {items:items.map(({_cursor_created_at:_,_cursor_name:__,_cursor_next_due:___,...row})=>{
     if(row.source_kind==='s3'||row.source_kind==='google_drive_storage')throw new AppError('INVALID_PLAN_SOURCE','This plan does not reference a supported database source.',409)
-    return {...retainedPlanDto(row),source_name:row.source_name,storage_name:row.storage_name,source_kind:row.source_kind,upcoming:row.enabled?upcomingOccurrences(row.cron,row.timezone,now):[],missed_policy:'skip' as const,overlap_policy:'skip' as const}
+    return {...retainedPlanDto(row),latest_snapshot:row.latest_snapshot,latest_occurrence:row.latest_occurrence,source_name:row.source_name,storage_name:row.storage_name,source_kind:row.source_kind,upcoming:row.enabled?upcomingOccurrences(row.cron,row.timezone,now):[],missed_policy:'skip' as const,overlap_policy:'skip' as const}
    }),nextCursor:rows.length>input.limit&&last?planCursor(input,{id:last.id,createdAt:last._cursor_created_at,name:last._cursor_name,nextDue:last._cursor_next_due},key):null,total:count.n,limit:input.limit,order:input.order,summary:{...summary,scope:'all-recorded-plans' as const}}
   })
  }

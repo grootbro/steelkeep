@@ -36,7 +36,7 @@ export function googleDriveRoutes(services:Services,authenticate:(request:Reques
  },{detail:{operationId:'getGoogleDriveStatus'}})
  .get('/api/v1/google-drive/grants',async({request})=>oauth.listGrants((await owner(request)).actor),{detail:{operationId:'listGoogleDriveAuthorizations'}})
  .get('/api/v1/google-drive/accounts',async({request})=>services.googleDriveAccounts(await authenticate(request)),{detail:{operationId:'listConnectedGoogleDriveAccounts',description:'Configure-scoped clients may discover reusable connected Drive authorizations. Never returns OAuth credentials or permits new consent.'}})
- .post('/api/v1/google-drive/oauth/start',async({request,body})=>oauth.start((await owner(request)).actor,body.purpose),{body:t.Object({purpose},{additionalProperties:false}),detail:{operationId:'authorizeGoogleDrive'}})
+ .post('/api/v1/google-drive/oauth/start',async({request,body})=>oauth.start((await owner(request)).actor,body.purpose,body.reconnectGrantId),{body:t.Object({purpose,reconnectGrantId:t.Optional(t.String({format:'uuid'}))},{additionalProperties:false}),detail:{operationId:'authorizeGoogleDrive',description:'Owner only. Pass reconnectGrantId to renew the same Google account and purpose for every linked folder. Changes take effect only after a successful claim.'}})
  .get('/api/v1/google-drive/oauth/callback',async({request})=>{
   const configuration=googleOAuthConfiguration()
   if(!configuration)throw new AppError('GOOGLE_OAUTH_UNCONFIGURED','Google Drive is not configured.',503)

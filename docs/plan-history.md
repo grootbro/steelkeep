@@ -1,5 +1,10 @@
 # Complete plan browsing
 
+Each item includes `latest_snapshot` for the latest retained artifact from that
+plan and `latest_occurrence` for the last scheduler decision, including any linked
+job ID and status. Either can be null. A manual backup can refresh the snapshot
+without changing the outcome of a missed or failed slot.
+
 `GET /api/v1/history/plans` and MCP `browse_plans` provide cursor pages of all saved plan metadata under the existing `read` scope. They do not contact databases or storage. The existing `/plans` and `list_plans` array contracts remain available.
 
 Filters: `id`, `sourceId`, `storageId`, database `kind`, `status` (`enabled`/`paused`), `schedule` (`scheduled`/`manual`), `retentionMode` (`keep_all`/`days`/`gfs`) and literal name `search` across plan/source/storage names. `limit` is 1–100, default 30. Orders are `newest`, `oldest`, `name_asc`, `name_desc` and ascending `next_due` with null timestamps last. UUIDs break ordering ties; cursors preserve PostgreSQL microseconds.

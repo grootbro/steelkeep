@@ -160,6 +160,7 @@ export class Services {
   return this.db.transaction().execute(async trx=>{
    const locked=key?await reservationQuery(trx,key).forUpdate().executeTakeFirstOrThrow():undefined
    if(locked?.completed_at)return {id:locked.connection_id}
+   await new GoogleDriveOAuth(trx).assertCurrent(grant.id,grant.revision)
    await trx.insertInto('connections').values({id:connectionId,name,kind:input.kind,config:{...initial,database:folder.id,folderId:folder.id,folderName:folder.name,accountId:account.permissionId},secret:seal({}),check_status:'untested',checked_at:null}).execute()
    if(key)await trx.updateTable('google_drive_folder_requests').set({completed_at:sql`clock_timestamp()`}).where('actor','=',actor).where('idempotency_key','=',key).execute()
    await audit(trx,actor,'connection.created',connectionId)

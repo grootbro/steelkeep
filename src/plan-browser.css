@@ -3,6 +3,27 @@
 .plan-browser-summary>div{min-width:0}
 .plan-browser-summary dt{font-size:10px}
 .plan-browser-summary dd{font-size:20px;font-weight:600;line-height:1.4;font-variant-numeric:tabular-nums;margin-top:3px;overflow-wrap:anywhere}
+.plan-coverage{padding-inline:22px;border-bottom:1px solid var(--line);font-size:12px}
+.plan-coverage summary,.plan-coverage-row{display:flex;align-items:center;gap:8px 14px;padding-block:12px}
+.plan-coverage summary{cursor:pointer;list-style:none;flex-wrap:wrap}
+.plan-coverage summary::-webkit-details-marker{display:none}
+.plan-coverage summary strong{font-weight:550;font-variant-numeric:tabular-nums}
+.plan-coverage summary>span:last-child{margin-left:auto;color:var(--accent);display:flex;gap:5px;align-items:center}
+.plan-coverage[open] summary svg{transform:rotate(180deg)}
+.plan-coverage p,.plan-coverage small,.plan-evidence{font-size:11px;line-height:1.6;color:var(--muted)}
+.plan-coverage p{padding-bottom:10px}
+.plan-coverage-row{border-top:1px solid var(--line);justify-content:space-between}
+.plan-coverage-row>div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.plan-coverage-row>div:first-child>a:hover{color:var(--accent);text-decoration:underline}
+.plan-coverage-row>div:last-child{justify-items:end;text-align:right;max-width:55%}
+.plan-coverage-row .text-button{white-space:normal;text-align:right;overflow-wrap:anywhere;max-width:100%;justify-content:flex-end}
+.plan-evidence{display:flex;flex-wrap:wrap;gap:10px 28px;border-top:1px solid var(--line);padding-block:14px;margin-inline:22px;font-variant-numeric:tabular-nums}
+.plan-evidence>div{display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap}
+.plan-evidence time{color:var(--ink)}
+.plan-evidence .text-button{font-size:11px}
+.plan-card :is(.badge.source_blocked,.badge.missed){color:#ffa5b8;background:#512f40}
+html[data-theme=light] .app .plan-card :is(.badge.source_blocked,.badge.missed){color:#ad3553;background:#ffeaf0}
+@container(max-width:580px){.plan-coverage{padding-inline:16px}.plan-evidence{margin-inline:16px}.plan-coverage-row{flex-wrap:wrap}.plan-coverage-row>div:last-child{max-width:100%;margin-left:auto}}
 .plan-browser-filters{padding:14px 22px}
 .plan-browser-primary{display:grid;grid-template-columns:minmax(0,2fr) repeat(2,minmax(115px,1fr));gap:10px}
 .plan-browser-filters label{display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--muted);min-width:0}
