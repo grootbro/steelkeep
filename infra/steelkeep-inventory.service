@@ -17,7 +17,7 @@ PrivateNetwork=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=
-RestrictAddressFamilies=none
+SystemCallFilter=~@network-io
 RestrictNamespaces=yes
 ProtectControlGroups=yes
 ProtectKernelTunables=yes
@@ -25,7 +25,7 @@ ProtectKernelModules=yes
 InaccessiblePaths=-/opt -/srv -/var/lib -/etc/steelkeep-worker
 LockPersonality=yes
 MemoryMax=96M
-CPUQuota=10%
+CPUQuota=25%
 TasksMax=4
 
 [Install]
