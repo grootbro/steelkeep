@@ -9,6 +9,7 @@ const navigation = [
   ['Self-host', 'self-host'],
   ['Database profiles', 'database-profiles'],
   ['Google Drive', 'google-drive'],
+  ['Recovery Center', 'recovery-center'],
   ['MCP and API', 'api-and-ai-agents'],
 ]
 
@@ -63,7 +64,7 @@ async function main() {
           const link = article.locator(`a[href="#${id}"]`).filter({ hasText: label })
           assert.equal(await link.count(), 1, `${label} must link to its README section.`)
         }
-        for (const heading of ['Self-host', 'Database profiles', 'Google Drive', 'API and AI agents']) {
+        for (const heading of ['Self-host', 'Database profiles', 'Google Drive', 'Recovery Center', 'API and AI agents']) {
           assert.equal(await article.getByRole('heading', { name: heading, exact: true }).count(), 1)
         }
         const name = `${mobile ? 'mobile' : 'desktop'}-${colorScheme}`
