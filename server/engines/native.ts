@@ -3,7 +3,7 @@ import {join} from 'node:path'
 import type {DatabaseConfig,DbSecret} from '../services'
 import {AppError} from '../security'
 import {runTool,toolEnv} from '../process'
-import {DatabaseSession,nativeCredentials,nativeVersion,digest,assertBackupSourceDatabase,assertProtectedDatabase,assertArchivedSourceDatabase} from './database'
+import {DatabaseSession,nativeCredentials,nativeVersion,digest,assertBackupSourceDatabase,assertProtectedDatabase,assertArchivedSourceDatabase,requiresPgTrgm} from './database'
 import {postgresTools,assertPostgresTool,assertPostgresRestoreVersion} from './postgres-version'
 import type {AdapterOptions,Engine,EngineAdapter,EnginePhase,Manifest} from './types'
 
@@ -50,6 +50,13 @@ export class NativeAdapter extends DatabaseSession implements EngineAdapter {
     if(this.engine==='mysql'&&(!/\b8\./.test(toolVersion)||/mariadb/i.test(toolVersion)))throw new AppError('UNSUPPORTED_TOOL','MySQL 8 restore tools are required.')
     if(this.engine==='postgres'){
       const listing=await runTool(binary,['--list',file],{env:toolEnv(),signal,capture:true,captureLimitBytes:2*1024*1024})
+      const needsTrgm=requiresPgTrgm(expected)
+      const extensions=listing.split('\n').filter(line=>/^\d+;\s+\d+\s+\d+\s+EXTENSION\b/.test(line))
+      if(extensions.length!==(needsTrgm?1:0)||extensions.some(line=>!/^\d+;\s+\d+\s+\d+\s+EXTENSION - pg_trgm\s*$/.test(line)))throw new AppError('UNSUPPORTED_SCHEMA','Archive extension entries differ from the reviewed PostgreSQL manifest.')
+      if(needsTrgm){
+        await this.restrictedRestoreRole(expected)
+        if(!await this.empty())throw new AppError('TARGET_NOT_EMPTY','A pg_trgm restore needs a separate empty target with no extension preinstalled.')
+      }
       const filtered=listing.split('\n').filter(line=>!/^\d+;\s+\d+\s+\d+\s+(?:SCHEMA - public(?:\s|$)|(?:COMMENT|ACL) - SCHEMA public(?:\s|$))/.test(line)).join('\n')+'\n'
       const toc=join(dir,'restore.list');await writeFile(toc,filtered,{mode:0o600,flag:'wx'})
       await runTool(binary,[...credentials.args,'--no-owner','--no-privileges','--no-tablespaces','--exit-on-error','--single-transaction','--use-list',toc,file],{signal,env:credentials.env})

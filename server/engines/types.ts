@@ -18,7 +18,7 @@ export interface EngineAdapter {
   connect():Promise<Identity>
   identity():Promise<Identity>
   empty():Promise<boolean>
-  restrictedRestoreRole():Promise<void>
+  restrictedRestoreRole(expected?:Manifest):Promise<void>
   manifest():Promise<Manifest>
   backup(file:string,dir:string,signal:AbortSignal,phase:EnginePhase):Promise<{manifest:Manifest;toolVersion:string}>
   restore(file:string,dir:string,signal:AbortSignal,expected:Manifest):Promise<{toolVersion:string}>

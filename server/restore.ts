@@ -50,7 +50,7 @@ export async function inspectRestore(services:Services,artifactId:string,targetI
     if(target.kind==='sqlite'&&(!manifest.binding||manifest.binding===identity.binding))throw new AppError('SOURCE_TARGET_CONFLICT','SQLite source and target file identities must be proven distinct.')
     if(target.kind==='postgres')assertPostgresRestoreVersion(manifest.serverVersion,identity.serverVersion)
     if(target.kind==='redis'&&Number.parseInt(manifest.serverVersion)!==Number.parseInt(identity.serverVersion))throw new AppError('VERSION_MISMATCH','Redis source and target must use the same major version.')
-    await session.restrictedRestoreRole()
+    await session.restrictedRestoreRole(manifest)
     if(!await session.empty())throw new AppError('TARGET_NOT_EMPTY','The designated precreated restore target is not empty. No restore data has been applied.')
     const fingerprint=digest({artifact:artifact.id,checksum:artifact.sha256,size:artifact.size,manifest:digest(manifest),source:{id:source.id,config:source.config,secret:digest(source.secret)},target:{id:target.id,config:target.config,secret:digest(target.secret),identity},storage:{id:storage.id,config:storage.config,secret:digest(storage.secret)}})
     return {artifactId,targetId,fingerprint,engine:target.kind,sourceDatabase:manifest.database,targetDatabase:identity.database,
@@ -94,7 +94,7 @@ export async function executeRestore(services:Services,runId:string,token:string
     // Recheck after download: a UI review or earlier check never authorizes a changed target.
     const repeated=await inspectRestore(services,artifact.id,target.id,runId)
     if(repeated.fingerprint!==review.fingerprint)throw new AppError('REVIEW_CHANGED','Target identity or restore configuration changed before execution.')
-    await session.connect();await session.restrictedRestoreRole()
+    await session.connect();await session.restrictedRestoreRole(artifact.manifest as Manifest)
     if(!await session.empty())throw new AppError('TARGET_NOT_EMPTY','Target contents appeared before execution. No restore data was applied.')
     await phase('restoring','Applying the verified artifact to the designated empty target. No source or nonempty target will be replaced.')
     await check()
