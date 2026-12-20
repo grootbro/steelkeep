@@ -102,6 +102,21 @@ A job heartbeat does not refresh discovery. Remove `--discover` and restart
 the worker to clear the report at its next poll. Revoking a worker also
 clears its report.
 
+### Isolated PID namespaces
+
+For a folder worker with private PIDs, keep its sandbox intact. Optionally
+install [the inventory service](../infra/steelkeep-inventory.service) and the
+matching worker script under `/usr/local/lib/steelkeep/` as a root-owned,
+readable file. Start the service with systemd. It runs as a separate dynamic
+user without network access, worker credentials or Docker privileges.
+It publishes only engine types, container count and completeness once per
+minute. Local readers can see this summary. Bind the directory
+`/run/steelkeep-inventory` read-only into the folder worker and add
+`--host-report /run/steelkeep-inventory/inventory.json` alongside `--discover`.
+Mount the directory so atomic replacements remain visible. Invalid or expired
+reports (older than two minutes) mark discovery partial and allow normal
+polling to continue. Folder hints always come from the enrolled worker.
+
 For safety, these top-level markers flag a folder as possible database data:
 
 - Regular files named `PG_VERSION`, `ibdata1`, `aria_log_control`, `WiredTiger`,
