@@ -1,27 +1,32 @@
-import {useState,type FormEvent} from 'react'
+import {useEffect,useState,type FormEvent} from 'react'
 import {useQuery} from '@tanstack/react-query'
-import {Link} from '@tanstack/react-router'
-import {Archive,ArrowUpRight,Check,Clock,Copy,ExternalLink,Folder,HardDrive,KeyRound,LoaderCircle,Play,Plus,Server} from 'lucide-react'
+import {Link,useLocation} from '@tanstack/react-router'
+import {Archive,ArrowUpRight,Check,ChevronDown,Clock,Copy,Database,ExternalLink,Folder,HardDrive,KeyRound,LoaderCircle,Play,Plus,ScanSearch,Server} from 'lucide-react'
+import {engineName} from '../shared/engines'
+import type {Discovery} from '../shared/server-discovery'
 import {api,ApiError,type Connection} from './state'
 import {readPendingBackups,writePendingBackups,type PendingBackups} from './pending-backups'
 import {planTime} from './plan-connections'
 import {Badge,bytes,date,Empty,Modal,Submit} from './ui'
 import './server-files.css'
 
-type Worker={id:string;name:string;roots:string[];status:'online'|'offline'|'revoked';heartbeatAt:string|null;version:string|null}
+type Worker={id:string;name:string;roots:string[];status:'online'|'offline'|'revoked';heartbeatAt:string|null;version:string|null;discovery?:Discovery|null}
+type FolderChoice={workerId:string;root:string}
+type OpenConnection=(kind:Connection['kind'])=>void
 type FilePlan={id:string;name:string;workerId:string;root:string;storageId:string;cron:string|null;timezone:string;enabled:boolean;nextDue:string|null}
 type FileJob={id:string;format:'restic-tar'|'disk-image'|null;manifestSha256:string|null;partCount:number;uploadedBytes:number;planId:string;status:'queued'|'running'|'uploading'|'succeeded'|'failed'|'interrupted'|'skipped';createdAt:string;finishedAt:string|null;dueAt:string|null;sha256:string|null;size:number|null;fileId:string|null;errorCode:string|null}
 type FileOverview={owner:boolean;workers:Worker[];plans:FilePlan[];jobs:FileJob[]}
-type Editor={kind:'worker'}|{kind:'plan';plan?:FilePlan}|{kind:'archive';job:FileJob}
+type Editor={kind:'worker'}|{kind:'plan';plan?:FilePlan;choice?:FolderChoice}|{kind:'archive';job:FileJob}
 const base='/server-files',guide='https://github.com/grootbro/steelkeep/blob/main/docs/server-file-recovery.md'
 const imageGuide='https://github.com/grootbro/steelkeep/blob/main/docs/disk-images.md'
 const imageWorker=(w?:Worker)=>w?.version==='2-image'
+const databaseFolder=(worker:Worker|undefined,root:string)=>worker?.discovery?.folders.some(f=>f.root===root&&f.kinds.includes('database'))===true
 const active=(job:FileJob)=>['queued','running','uploading'].includes(job.status)
 const confirmed=(error:unknown)=>error instanceof ApiError&&error.status>=400&&error.status<500&&error.status!==408
 const message=(error:unknown)=>error instanceof Error?error.message:'Request failed.'
 const canRecover=(job:FileJob)=>job.status==='succeeded'&&!!job.fileId&&!!job.sha256&&/^[0-9a-f]{64}$/i.test(job.sha256)
 
-export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:string;connections:Connection[];canConfigure:boolean;canRun:boolean}){
+export function ServerFiles({actor,connections,canConfigure,canRun,onConnection}:{actor:string;connections:Connection[];canConfigure:boolean;canRun:boolean;onConnection:OpenConnection}){
   const [editor,setEditor]=useState<Editor|null>(null)
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState('')
   const query=useQuery({
@@ -32,11 +37,18 @@ export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:strin
   const pendingActor='server-files/'+actor
   const pending=useQuery({queryKey:['pending-file-backups',actor],queryFn:()=>readPendingBackups(window.sessionStorage,pendingActor),enabled:canRun,staleTime:Infinity})
   const data=query.data
+  const hash=useLocation({select:location=>location.hash.replace(/^#/,'')})
+  const target=data?.plans.find(plan=>'plan-'+plan.id===hash)?.id
+  useEffect(()=>{
+    if(!target)return
+    const frame=requestAnimationFrame(()=>document.getElementById('plan-'+target)?.scrollIntoView({block:'center'}))
+    return ()=>cancelAnimationFrame(frame)
+  },[target])
   if(query.error&&(!data||query.error instanceof ApiError&&[401,403,404].includes(query.error.status)))return <div className="notice error" role="alert">{query.error.message}<button className="secondary small" onClick={()=>void query.refetch()}>Retry</button></div>
   if(!data)return <p className="panel-empty" role="status">Loading servers…</p>
   const {workers,plans,jobs}=data
   const owner=data.owner&&canConfigure
-  const devices=workers.filter(worker=>worker.status==='online'&&worker.roots.length)
+  const devices=workers.filter(worker=>worker.status==='online'&&worker.roots.some(root=>!databaseFolder(worker,root)))
   const stores=connections.filter(row=>row.kind==='google_drive_storage'&&!row.config.readOnly&&!row.config.readOnlyRecovery)
   const close=()=>{if(!busy)setEditor(null)}
   const reload=()=>{void query.refetch()}
@@ -72,7 +84,7 @@ export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:strin
       setNotice(sent&&!confirmed(error)?'Run result unconfirmed. Use Recover result to check the same request.':message(error))
     }finally{setBusy(false);reload()}
   }
-  const planBlock=!devices.length?'An online worker must report a folder or disk set.':!stores.length?'Connect writable Google Drive storage first.':null
+  const planBlock=!devices.length?'An online worker must report an eligible folder or disk set.':!stores.length?'Connect writable Google Drive storage first.':null
   return <div className="server-files">
     {query.error&&<div className="notice error" role="alert">Displayed data may be stale. {query.error.message}<button className="secondary small" onClick={reload}>Retry</button></div>}
     {notice&&<div className="notice error" role="alert">{notice}<button className="secondary small" onClick={()=>setNotice('')}>Dismiss</button></div>}
@@ -86,6 +98,8 @@ export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:strin
         <div><Badge status={worker.status}/><small>{worker.heartbeatAt?'Last seen '+date(worker.heartbeatAt):'No heartbeat received'}</small></div>
         <div className="sf-roots">{worker.roots.length?worker.roots.map(root=><code key={root}>{imageWorker(worker)?<HardDrive size={12}/>:<Folder size={12}/>}{root}</code>):<span className="muted">No sources reported</span>}</div>
         {owner&&worker.status!=='revoked'&&<button className="secondary small" disabled={busy} onClick={()=>void revoke(worker)}>Revoke</button>}
+        {!imageWorker(worker)&&worker.status!=='revoked'&&<DiscoveryReport worker={worker} plans={plans} hasStorage={!!stores.length} stale={!!query.error}
+          canConfigure={canConfigure} busy={busy} onConnection={onConnection} onPlan={choice=>setEditor({kind:'plan',choice})}/>}
       </li>)}</ul>}
     </section>
     <section className="panel">
@@ -96,9 +110,9 @@ export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:strin
       {pending.error&&<p className="form-error" role="alert">{pending.error.message}</p>}
       {plans.length?<ul className="sf-list">{plans.map(plan=>{
         const worker=workers.find(w=>w.id===plan.workerId),storage=connections.find(c=>c.id===plan.storageId)
-        const blocked=worker?.status!=='online'?'Worker '+(worker?.status??'unavailable'):!worker.roots.includes(plan.root)?'Source unavailable':!storage?'Storage unavailable':''
+        const blocked=worker?.status!=='online'?'Worker '+(worker?.status??'unavailable'):!worker.roots.includes(plan.root)?'Source unavailable':databaseFolder(worker,plan.root)?'Database files detected. Use a database connection.':!storage?'Storage unavailable':''
         const running=jobs.find(j=>j.planId===plan.id&&active(j)),recover=!!pending.data?.[plan.id]
-        return <li className="sf-plan" key={plan.id}>
+        return <li className="sf-plan" id={'plan-'+plan.id} key={plan.id}>
           <div className="sf-name"><span className="connection-icon blue">{imageWorker(worker)?<HardDrive size={18}/>:<Folder size={18}/>} </span><div><strong>{plan.name}</strong><small>{worker?.name??'Unknown worker'} / {plan.root} → {storage?.name??'Unknown storage'}</small></div></div>
           <div><div className="sf-label">{!plan.enabled&&<Badge status="paused"/>}{plan.cron?<code>{plan.cron}</code>:'Manual only'}</div>
             {plan.cron&&<small>{plan.enabled&&plan.nextDue?'Next '+planTime(plan.nextDue,plan.timezone)+' · ':''}{plan.timezone}</small>}
@@ -122,9 +136,58 @@ export function ServerFiles({actor,connections,canConfigure,canRun}:{actor:strin
       </li>)}</ul>:<p className="panel-empty">Run a server plan to see its status and archive here.</p>}
     </section>
     {editor?.kind==='worker'&&owner&&<Modal title="Add worker" onClose={close}><Enroll busy={busy} setBusy={setBusy} reload={reload} close={close}/></Modal>}
-    {editor?.kind==='plan'&&canConfigure&&<Modal title={editor.plan?'Edit file schedule':'Create server plan'} onClose={close}><PlanForm plan={editor.plan} devices={devices} stores={stores} busy={busy} setBusy={setBusy} done={done} reload={reload}/></Modal>}
+    {editor?.kind==='plan'&&canConfigure&&<Modal title={editor.plan?'Edit file schedule':'Create server plan'} onClose={close}><PlanForm plan={editor.plan} choice={editor.choice} devices={devices} stores={stores} busy={busy} setBusy={setBusy} done={done} reload={reload}/></Modal>}
     {editor?.kind==='archive'&&<Modal title={editor.job.format==='disk-image'?'Recover disk images':'Recover server files'} onClose={close}><ArchiveDetails job={editor.job}/></Modal>}
   </div>
+}
+
+const folderLabels={uploads:'Uploads',compose:'Compose',config:'Configuration',database:'Database files'}
+
+function DiscoveryReport({worker,plans,hasStorage,stale,canConfigure,busy,onConnection,onPlan}:{
+  worker:Worker;plans:FilePlan[];hasStorage:boolean;stale:boolean;canConfigure:boolean;busy:boolean;onConnection:OpenConnection;onPlan:(choice:FolderChoice)=>void
+}){
+  const report=worker.discovery
+  const offline=worker.status!=='online'||stale
+  const folders=report?.folders.filter(f=>worker.roots.includes(f.root))??[]
+  const engines=report?.engines??[]
+  const counts=report&&[
+    engines.length&&`${engines.length} database engine${engines.length===1?'':'s'}`,
+    folders.length&&`${folders.length} folder${folders.length===1?'':'s'}`,
+    report.containers&&`${report.containers} visible container${report.containers===1?'':'s'}`,
+  ].filter(Boolean).join(' · ')
+  return <details className="sf-discovery">
+    <summary>
+      <ScanSearch size={15} aria-hidden="true"/>Discovery
+      <span>{report?counts||'No matches':worker.version?'Off':'Waiting for first report'}</span>
+      {report&&offline&&<span className="sf-warning">Last known report</span>}
+      {report?.partial&&<span className="sf-warning">Partial</span>}
+      <ChevronDown size={15} aria-hidden="true"/>
+    </summary>
+    {!report?<p>To opt in, add <code>--discover</code> to the updated folder worker’s start command on the server. It reports engine types, visible container counts and folder categories for approved aliases. <Guide/></p>:<>
+      <p>Observed {date(report.observedAt)}. {offline?'Waiting for a fresh worker report. ':''}{report.partial?'Some resources were outside the worker’s view. ':''}
+        {engines.length?'Review connection details before saving. An engine match cannot identify a specific database.':folders.length?'Check each folder before creating a plan.':'No database engines or folder categories were recognized in the worker’s view.'}
+      </p>
+      {engines.map(kind=><div className="sf-finding" key={kind}>
+        <Database size={15} aria-hidden="true"/>
+        <div><strong>{engineName(kind)}</strong><small>{kind==='sqlite'?'Confirm the database file on the backup worker.':'Confirm the database address and credentials.'}</small></div>
+        {canConfigure&&<button className="secondary small" disabled={offline||busy} aria-label={'Add '+engineName(kind)+' connection'} onClick={()=>onConnection(kind)}>Add connection</button>}
+      </div>)}
+      {folders.map(({root,kinds})=>{
+        const database=kinds.includes('database')
+        const existing=plans.filter(p=>p.workerId===worker.id&&p.root===root)
+        return <div className="sf-finding" key={'folder-'+root}>
+          <Folder size={15} aria-hidden="true"/>
+          <div><strong>{root}</strong><small>{kinds.map(kind=>folderLabels[kind]).join(' · ')}</small>
+            {database&&<small className="sf-warning">Use a database connection to protect live data.</small>}
+          </div>
+          {database?<Link className="sf-guide" to="/$section" params={{section:'connections'}}>View connections</Link>:
+            existing.length?<div className="sf-plan-links">{existing.map(p=><Link className="sf-guide" key={p.id} to="/$section" params={{section:'servers'}} hash={'plan-'+p.id}>{p.name}{!p.enabled?' · Paused':!p.cron?' · Manual':''}</Link>)}</div>:
+            canConfigure&&(hasStorage?<button className="secondary small" disabled={offline||busy} aria-label={'Review plan for '+root} onClick={()=>onPlan({workerId:worker.id,root})}>Review plan</button>:
+              <button className="secondary small" disabled={offline||busy} onClick={()=>onConnection('google_drive')}>Connect Drive</button>)}
+        </div>
+      })}
+    </>}
+  </details>
 }
 
 function Guide({image=false}:{image?:boolean}){return <a className="sf-guide" href={image?imageGuide:guide} target="_blank" rel="noreferrer">{image?'Disk images':'Folders'}<ExternalLink size={13}/></a>}
@@ -149,6 +212,7 @@ function Enroll({busy,setBusy,close,reload}:FormActions&{close:()=>void}){
     {error&&<p role="alert" className="form-error">{error}</p>}
     <p>For folders, use Restic and a separate recovery password. For whole disks, use read-only snapshots and an age public key. Keep the decryption key off the server.</p>
     <p>In the worker configuration, set <code>origin</code> to <code>{window.location.protocol==='https:'?window.location.origin:'https://your-steelkeep-host'}</code> and choose the source aliases this worker can report.</p>
+    <p>Optional discovery · Start the folder worker with <code>--discover</code> to review database engines, visible container counts and folder categories here.</p>
     <div className="actions"><Guide/><Guide image/></div>
     <div className="form-bottom"><span>Save the token before closing</span><button className="primary" onClick={close}>I saved the token</button></div>
   </div>:<form onSubmit={submit}>
@@ -159,15 +223,15 @@ function Enroll({busy,setBusy,close,reload}:FormActions&{close:()=>void}){
   </form>
 }
 
-function PlanForm({plan,devices,stores,busy,setBusy,done,reload}:FormActions&{plan?:FilePlan;devices:Worker[];stores:Connection[];done:()=>void}){
-  const [workerId,setWorkerId]=useState(devices.length===1?devices[0].id:''),[root,setRoot]=useState('')
+function PlanForm({plan,choice,devices,stores,busy,setBusy,done,reload}:FormActions&{plan?:FilePlan;choice?:FolderChoice;devices:Worker[];stores:Connection[];done:()=>void}){
+  const [workerId,setWorkerId]=useState(choice?.workerId??(devices.length===1?devices[0].id:'')),[root,setRoot]=useState(choice?.root??'')
   const [storageId,setStorageId]=useState(stores.length===1?stores[0].id:'')
   const [scheduled,setScheduled]=useState(!!plan?.cron),[cron,setCron]=useState(plan?.cron??'0 2 * * *')
   const [timezone,setTimezone]=useState(plan?.timezone??Intl.DateTimeFormat().resolvedOptions().timeZone)
   const [error,setError]=useState(''),[uncertain,setUncertain]=useState(false)
   const worker=devices.find(w=>w.id===workerId)
-  const image=imageWorker(worker)
-  const ready=!!plan||!!worker?.roots.includes(root)&&stores.some(s=>s.id===storageId)
+  const image=!plan&&imageWorker(worker)
+  const ready=!!plan||!!worker?.roots.includes(root)&&!databaseFolder(worker,root)&&stores.some(s=>s.id===storageId)
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault()
     if(busy||!ready||uncertain)return
@@ -185,10 +249,10 @@ function PlanForm({plan,devices,stores,busy,setBusy,done,reload}:FormActions&{pl
   }
   return <form onSubmit={submit}>
     {plan?<h3>{plan.name}</h3>:<div className="form-section">
-      <label>Plan name<input name="name" maxLength={80} required placeholder="Daily documents"/></label>
+      <label>Plan name<input name="name" maxLength={80} required defaultValue={choice?.root} placeholder="Daily documents"/></label>
       <div className="field-pair">
         <label>Worker<select value={workerId} required onChange={e=>{setWorkerId(e.target.value);setRoot('');setScheduled(false)}}>{!worker&&<option value="">Choose an online worker</option>}{devices.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
-        <label>{image?'Disk set':'Folder alias'}<select value={root} onChange={e=>setRoot(e.target.value)} required disabled={!worker}>{!worker?.roots.includes(root)&&<option value="">Choose source</option>}{worker?.roots.map(root=><option key={root} value={root}>{root}</option>)}</select></label>
+        <label>{image?'Disk set':'Folder alias'}<select value={root} onChange={e=>setRoot(e.target.value)} required disabled={!worker}>{!worker?.roots.includes(root)&&<option value="">Choose source</option>}{worker?.roots.map(root=><option key={root} value={root} disabled={databaseFolder(worker,root)}>{root}{databaseFolder(worker,root)?' · Database files':''}</option>)}</select></label>
       </div>
       <label>Google Drive storage<select value={storageId} onChange={e=>setStorageId(e.target.value)} required>{!stores.some(s=>s.id===storageId)&&<option value="">Choose storage</option>}{stores.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
       <p className="form-hint">{image?'Each run captures the prepared disk set once. Prepare fresh read-only snapshots before the next run.':'Use regular files. Keep live database directories outside the selected folder.'}</p>

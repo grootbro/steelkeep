@@ -26,6 +26,15 @@ The separate scratch check still applies. This is a point-in-time preflight.
 Other services can consume space during a job. Leave the variable unset to disable
 the shared disk check.
 
+The dashboard shows enabled schedules for databases, Google Drive folders and
+Linux folders in one list. Use `GET /api/v1/dashboard/schedules?offset=0` or the
+read-scoped MCP tool `get_schedule_health` for the same report. Pages contain
+up to ten plans, with problems first. Counts cover all enabled schedules.
+The last recorded slot can show a skip or failure alongside a newer manual
+copy. A pending slot more than 60 seconds overdue uses the same threshold as
+the scheduler. A file archive record describes publication, without a live
+Drive check. Manual-only plans, paused schedules and one-shot images are excluded.
+
 The dashboard and `get_recovery_evidence` report the latest retained snapshot, its
 last explicit availability check, and the most recent verified restore of a retained
 snapshot per source. The restore entry is historical evidence about a specific

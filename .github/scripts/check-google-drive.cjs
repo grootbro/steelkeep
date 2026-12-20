@@ -46,7 +46,7 @@ async function seed() {
       (SELECT count(*)::int FROM owner_account) AS owners,
       (SELECT count(*)::int FROM runs) AS runs,
       (SELECT count(*)::int FROM artifacts) AS artifacts`)).rows[0]
-    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 18, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
+    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 19, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
     const rows = [
       { id: sourceConnection, name: 'Synthetic work documents', kind: 'google_drive', folder: sourceFolder, purpose: 'source' },
       { id: currentStorage, name: 'Synthetic Drive archive storage', kind: 'google_drive_storage', folder: archiveFolder, purpose: 'storage' },
@@ -112,6 +112,15 @@ async function captureDashboard({ browser, storageState }) {
     await saveJob({ source: mongo, archive: s3, created: new Date(now - 17 * minute), size: 59 * 2 ** 20 })
     await saveJob({ source: postgres, archive: s3, created: new Date(now - 6 * minute), status: 'running' })
     await saveJob({ source: sourceConnection, archive: currentStorage, created: new Date(now - 2 * minute), status: 'queued' })
+    const worker = randomUUID(), imageWorker = randomUUID()
+    await db.query("INSERT INTO file_workers(id,name,roots,version,heartbeat_at) VALUES ($1,'Recovery host',ARRAY['system'],'2-image',now()-interval '2 hours')",[imageWorker])
+    const discovery = {observedAt:new Date().toISOString(),engines:['postgres','mongodb'],containers:4,partial:false,folders:[{root:'uploads',kinds:['uploads']},{root:'app',kinds:['compose','config']}]}
+    await db.query("INSERT INTO file_workers(id,name,roots,version,heartbeat_at,discovery) VALUES ($1,'Production Linux',ARRAY['uploads','app','media'],'2',now(),$2)",[worker,discovery])
+    for (const [root,name,format,parts] of [['media','Media library',null,0],['system','Application server','disk-image',24]]) {
+      const plan = randomUUID()
+      await db.query("INSERT INTO file_plans(id,name,worker_id,root,storage_id,timezone) VALUES ($1,$2,$3,$4,$5,'UTC')",[plan,name,format?imageWorker:worker,root,currentStorage])
+      await db.query("INSERT INTO file_jobs(id,plan_id,request_key,status,finished_at,file_id,sha256,size,format,part_count,manifest_sha256) VALUES ($1,$2,'demo','succeeded',now()-$3::int*interval '1 minute','syntheticArchive0001',repeat('a',64),$4,$5,$6,$7)",[randomUUID(),plan,parts?5:9,parts?3100000000:32000000,format,parts,parts?'b'.repeat(64):null])
+    }
     await db.query('COMMIT')
   } catch (error) {
     await db.query('ROLLBACK');throw error
@@ -133,6 +142,7 @@ async function captureDashboard({ browser, storageState }) {
       await page.setViewportSize({ width: 1440, height })
       await page.screenshot({ path: `${directory}/dashboard-${theme}.png`, animations: 'disabled' })
       await recovery.screenshot({ path: `${directory}/recovery-${theme}.png`, animations: 'disabled' })
+      await require('./check-recovery.cjs')({page, theme, directory})
       assert.equal(errors.length, 0, 'The demo Dashboard must have no uncaught page errors.')
       captures.push({ theme, width: 1440, height })
     } finally { await context.close() }

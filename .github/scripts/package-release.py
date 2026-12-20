@@ -36,7 +36,7 @@ if qualification:
     run = json.loads(Path(qualification).read_text())
     assert run['headSha'] == qualified_head
     assert any(job['name'] == 'google-drive' and any(step['name'] == 'Check native Drive interface' and step['conclusion'] == 'success' for step in job['steps']) for job in run['jobs']), 'The exact source must have a successful UI acceptance step.'
-    build_inputs = [*inputs, 'src', 'public', 'vite.config.ts', 'tsconfig.json']
+    build_inputs = [*inputs, 'src', 'public', 'scripts/recovery-kit.py', 'scripts/steelkeep-assemble.py', 'scripts/steelkeep-image.py', 'scripts/steelkeep-file-worker.py', 'vite.config.ts', 'tsconfig.json']
     subprocess.run(['git', 'diff', '--exit-code', qualified_head, head, '--', *build_inputs], check=True)
 else:
     assert qualified_head == head, 'A different source requires explicit successful unchanged-source qualification.'

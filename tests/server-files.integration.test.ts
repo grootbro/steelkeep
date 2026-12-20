@@ -105,6 +105,56 @@ test('file worker credentials, aliases, assignment leases and archive integrity 
  expect(await inspect(next.id)).toMatchObject({status:'failed',error_code:'DISK_SPACE',lease_hash:null})
 }))
 
+test('worker discovery reports bounded hints only for advertised folders and clears on opt-out or revoke',()=>fixture(async db=>{
+ const {files,worker,input,request,poll}=await setup(db)
+ const discovery={engines:['postgres','mongodb'],containers:3,partial:false,folders:[{root:'uploads',kinds:['database']}]}
+ const body={version:'2',roots:['uploads'],discovery}
+ const view=async()=>(await files.list(reader)).workers[0]
+ expect(await request('poll',body)).toEqual({job:null})
+ expect(await view()).toMatchObject({discovery:{...discovery,observedAt:expect.any(String)}})
+ expect((await files.list(reader)).plans).toHaveLength(0)
+ await expect(files.create(owner,input)).rejects.toMatchObject({code:'DATABASE_FOLDER'})
+ for(const bad of [
+  {...discovery,containers:2049},{...discovery,containers:-1},{...discovery,path:'/srv/private'},
+  {...discovery,engines:['postgres','postgres']},{...discovery,engines:['unknown']},
+  {...discovery,folders:[{root:'other',kinds:['config']}]},{...discovery,folders:[{root:'uploads',kinds:['private']}]},
+  {...discovery,folders:[...discovery.folders,...discovery.folders]}
+ ]){
+  await expect(request('poll',{...body,discovery:bad})).rejects.toMatchObject({code:'INVALID_INPUT'})
+ }
+ await expect(request('poll',{...body,version:'2-image'})).rejects.toMatchObject({code:'INVALID_INPUT'})
+ expect(await view()).toMatchObject({discovery})
+ await poll()
+ expect(await view()).toMatchObject({discovery:null})
+ await request('poll',{...body,discovery:{...discovery,folders:[{root:'uploads',kinds:['uploads','config']}]}})
+ const plan=await files.create(owner,input)
+ const queued=await files.run(owner,plan.id,randomUUID())
+ expect(await request('poll',body)).toEqual({job:null})
+ expect((await files.list(reader)).jobs[0]).toMatchObject({id:queued.id,status:'failed',errorCode:'DATABASE_FOLDER'})
+ await files.revoke(owner,worker.id)
+ expect(await view()).toMatchObject({discovery:null,status:'revoked'})
+ await expect(request('poll',body)).rejects.toMatchObject({code:'UNAUTHORIZED'})
+}))
+
+test('saving an unchanged file schedule preserves a due slot until the scheduler records it',()=>fixture(async db=>{
+ const {files,input,poll}=await setup(db)
+ await poll()
+ const plan=await files.create(owner,input)
+ const overdue=new Date(Date.now()-120000)
+ await sql`UPDATE file_plans SET next_due=${overdue} WHERE id=${plan.id}`.execute(db)
+ await files.update(owner,plan.id,{...schedule,enabled:true})
+ await scheduleFiles(db)
+ const slots=await sql`SELECT status,error_code FROM file_jobs WHERE plan_id=${plan.id} AND due_at=${overdue}`.execute(db)
+ expect(slots.rows).toEqual([{status:'skipped',error_code:'MISSED_SLOT'}])
+
+ await sql`UPDATE file_plans SET next_due=${overdue} WHERE id=${plan.id}`.execute(db)
+ await files.update(owner,plan.id,{...schedule,timezone:'UTC',enabled:true})
+ const changed=await sql`SELECT next_due FROM file_plans WHERE id=${plan.id} AND next_due>${overdue}`.execute(db)
+ expect(changed.rows).toHaveLength(1)
+ await files.update(owner,plan.id,{...schedule,timezone:'UTC',enabled:false})
+ expect((await files.list(owner)).plans[0]).toMatchObject({enabled:false,nextDue:null})
+}))
+
 test('file scheduler deduplicates slots, records misses and overlaps, and fences expired or revoked attempts',()=>fixture(async db=>{
  const {files,worker,input,request,poll,claim,inspect}=await setup(db)
  await poll()

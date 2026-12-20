@@ -18,6 +18,20 @@
 .sf-list .badge.online{color:var(--good);background:color-mix(in srgb,var(--good) 12%,transparent)}
 .sf-list .badge.uploading,.sf-list .badge.offline,.sf-list .badge.skipped{color:var(--warning);background:color-mix(in srgb,var(--warning) 12%,transparent)}
 .sf-list .sf-warning{color:var(--warning)}
+.sf-discovery{grid-column:1/-1;min-width:0}
+.sf-discovery summary{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;cursor:pointer;list-style:none;color:var(--ink);font-weight:550;min-height:32px}
+.sf-discovery summary::-webkit-details-marker{display:none}
+.sf-discovery summary span,.sf-discovery p{color:var(--muted);font-weight:400;line-height:1.6}
+.sf-discovery summary span{font-variant-numeric:tabular-nums}
+.sf-discovery summary svg,.sf-finding>svg{color:var(--muted)}
+.sf-discovery summary svg:last-child{margin-left:auto}
+.sf-discovery[open] summary svg:last-child{transform:rotate(180deg)}
+.sf-discovery summary:is(:hover,:focus-visible) svg{color:var(--accent)}
+.sf-discovery p{padding-block:6px 12px}
+.sf-finding{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) minmax(0,auto);gap:8px 10px;padding-block:11px;border-top:1px solid var(--line)}
+.sf-finding:last-child{padding-bottom:0}
+.sf-finding .sf-plan-links{display:grid;justify-items:end;gap:6px;max-width:32ch;text-align:right}
+.sf-finding .sf-guide{min-width:0;overflow-wrap:anywhere}
 .sf-hint{padding:0 22px 18px;color:var(--muted);font-size:12px}
 .sf-archive{display:flex;align-items:flex-start;flex-direction:column;gap:15px;font-size:13px}
 .sf-archive>div{max-width:100%}
@@ -29,7 +43,13 @@
   .sf-list>li{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;padding:15px 18px}
   .sf-plan .actions{grid-column:1/-1}
 }
+
+.sf-plan:target{scroll-margin-top:90px;background:color-mix(in srgb,var(--accent) 9%,transparent)}
 @container(max-width:480px){
+  .sf-finding{grid-template-columns:auto minmax(0,1fr)}
+  .sf-finding>:nth-child(3){grid-column:2;justify-self:start}
+  .sf-finding .sf-plan-links{justify-items:start;text-align:left}
+  .sf-discovery summary span:first-of-type{order:1;flex-basis:100%}
   .sf-list>li{grid-template-columns:minmax(0,1fr);padding:15px 16px}
   .sf-list>li>button,.sf-list .actions{justify-self:start}
   .sf-list>li>div:has(>.badge){display:flex;align-items:center;flex-wrap:wrap;gap:7px}

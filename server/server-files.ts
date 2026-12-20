@@ -12,11 +12,14 @@ import {AppError} from './security'
 import {nextOccurrence} from './services'
 import {workingDirectory} from './backup'
 import {driveClient,verifyDriveContent} from './storage'
+import {engineProfiles} from '../shared/engines'
+import {folderKinds,type Discovery} from '../shared/server-discovery'
 
 type DB=Kysely<Schema>
 const key=()=>randomBytes(32).toString('hex')
 const invalid=()=>new AppError('INVALID_INPUT','Check the file backup settings.',422)
 const unavailable=()=>new AppError('WORKER_UNAVAILABLE','Choose an online worker and an advertised folder.',409)
+const databaseFolder=(report:Pick<Discovery,'folders'>|null|undefined,root:string)=>report?.folders.some(f=>f.root===root&&f.kinds.includes('database'))
 const lost=()=>new AppError('LEASE_LOST','File backup assignment is no longer active.',409)
 const denied=()=>new AppError('UNAUTHORIZED','Invalid worker credential.',401)
 const owner=(p:Principal)=>p.credentialKind==='owner'||p.credentialKind==='installation'
@@ -45,7 +48,7 @@ export class ServerFiles{
  constructor(private db:DB){}
  async list(p:Principal){
   authorize(p,'read')
-  const workers=await sql`SELECT id,name,roots,version,heartbeat_at AS "heartbeatAt",
+  const workers=await sql`SELECT id,name,roots,version,discovery,heartbeat_at AS "heartbeatAt",
    CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN heartbeat_at > now()-interval '60 seconds' THEN 'online' ELSE 'offline' END AS status
    FROM file_workers ORDER BY created_at DESC`.execute(this.db)
   const plans=await sql`SELECT id,name,worker_id AS "workerId",root,storage_id AS "storageId",cron,timezone,enabled,next_due AS "nextDue"
@@ -70,7 +73,7 @@ export class ServerFiles{
   authorize(p,'configure')
   if(!owner(p))throw new AppError('OWNER_REQUIRED','Only the owner can revoke workers.',403)
   return this.db.transaction().execute(async db=>{
-   const changed=await sql`UPDATE file_workers SET revoked_at=clock_timestamp(),token_hash=NULL WHERE id=${worker} AND revoked_at IS NULL RETURNING id`.execute(db)
+   const changed=await sql`UPDATE file_workers SET revoked_at=clock_timestamp(),token_hash=NULL,discovery=NULL WHERE id=${worker} AND revoked_at IS NULL RETURNING id`.execute(db)
    if(!changed.rows.length)throw unavailable()
    await sql`UPDATE file_plans SET enabled=false,next_due=NULL WHERE worker_id=${worker}`.execute(db)
    await sql`UPDATE file_jobs SET status='interrupted',error_code='WORKER_REVOKED',finished_at=clock_timestamp(),lease_hash=NULL
@@ -83,9 +86,12 @@ export class ServerFiles{
   authorize(p,'configure')
   const v=parse(filePlanInput,input)
   return this.db.transaction().execute(async db=>{
-   const worker=await sql<{version:string}>`SELECT version FROM file_workers WHERE id=${v.workerId} AND revoked_at IS NULL AND ${v.root}=ANY(roots)
+   const worker=await sql<{version:string;discovery:Discovery|null}>`SELECT version,discovery FROM file_workers WHERE id=${v.workerId} AND revoked_at IS NULL AND ${v.root}=ANY(roots)
     AND heartbeat_at>clock_timestamp()-interval '60 seconds' FOR SHARE`.execute(db)
    if(!worker.rows.length)throw unavailable()
+   if(databaseFolder(worker.rows[0].discovery,v.root)){
+    throw new AppError('DATABASE_FOLDER','Database files detected. Choose a database connection or a different folder.',409)
+   }
    if(v.cron&&worker.rows[0].version==='2-image')throw invalid()
    const store=await db.selectFrom('connections').selectAll().where('id','=',v.storageId).forShare().executeTakeFirst()
    if(!store||store.kind!=='google_drive_storage'||store.config.readOnly)throw new AppError('INVALID_STORAGE','Choose writable Google Drive storage.')
@@ -102,7 +108,10 @@ export class ServerFiles{
   const v=parse(fileScheduleInput,input)
   return this.db.transaction().execute(async db=>{
    const due=next(v,await clock(db))
-   const changed=await sql`UPDATE file_plans SET enabled=${v.enabled},cron=${v.cron},timezone=${v.timezone},next_due=${v.enabled?due:null}
+   // Preserve a pending slot on an unchanged schedule, even if it became due while saving.
+   const changed=await sql`UPDATE file_plans SET enabled=${v.enabled},cron=${v.cron},timezone=${v.timezone},
+    next_due=CASE WHEN enabled AND ${v.enabled} AND cron=${v.cron} AND timezone=${v.timezone} AND next_due IS NOT NULL
+      THEN next_due ELSE ${v.enabled?due:null} END
     WHERE id=${plan} AND worker_id IN (SELECT id FROM file_workers WHERE revoked_at IS NULL AND (${!v.cron} OR version<>'2-image')) RETURNING id`.execute(db)
    if(!changed.rows.length)throw unavailable()
    await audit(db,p.actor,'file.plan.updated',plan)
@@ -147,7 +156,17 @@ export async function scheduleFiles(db:DB){
  })
 }
 
-const poll=z.strictObject({version:z.enum(['1','2','2-image']),roots:z.array(alias).min(1).max(32)})
+// Accept only a closed vocabulary and aliases already advertised in this poll.
+// Servers receive neither host paths nor raw process names or container IDs.
+const unique=(items:string[])=>new Set(items).size===items.length
+const discovery=z.strictObject({
+ engines:z.array(z.enum(engineProfiles.map(p=>p.kind))).max(engineProfiles.length).refine(unique),
+ containers:z.number().int().min(0).max(2048),partial:z.boolean(),
+ folders:z.array(z.strictObject({root:alias,kinds:z.array(z.enum(folderKinds)).min(1).max(folderKinds.length).refine(unique)})).max(32)
+})
+const poll=z.strictObject({
+ version:z.enum(['1','2','2-image']),roots:z.array(alias).min(1).max(32),discovery:discovery.optional()
+}).refine(v=>!v.discovery||v.version==='2'&&unique(v.discovery.folders.map(f=>f.root))&&v.discovery.folders.every(f=>v.roots.includes(f.root)))
 const leaseSchema=z.strictObject({id,lease:z.string().regex(/^[a-f0-9]{64}$/)})
 const failure=leaseSchema.extend({code:z.enum(['CAPTURE_FAILED','DISK_SPACE','SIZE_LIMIT','SOURCE_CHANGED','UPLOAD_FAILED'])})
 type Lease=z.infer<typeof leaseSchema>
@@ -167,7 +186,8 @@ function active(worker:string,l:Lease){
 
 async function claim(db:DB,worker:string,input:z.infer<typeof poll>){
  const image=input.version==='2-image'
- const updated=await sql`UPDATE file_workers SET heartbeat_at=clock_timestamp(),version=${input.version},roots=${input.roots}::text[]
+ const report=input.discovery?sql`${JSON.stringify(input.discovery)}::jsonb || jsonb_build_object('observedAt',clock_timestamp())`:null
+ const updated=await sql`UPDATE file_workers SET heartbeat_at=clock_timestamp(),version=${input.version},roots=${input.roots}::text[],discovery=${report}
   WHERE id=${worker} AND (version IS NULL OR (version='2-image')=${image}) RETURNING id`.execute(db)
  if(!updated.rows.length)throw invalid()
  const job=(await sql<{id:string;root:string}>`SELECT j.id,p.root FROM file_jobs j JOIN file_plans p ON p.id=j.plan_id
@@ -175,6 +195,13 @@ async function claim(db:DB,worker:string,input:z.infer<typeof poll>){
   AND NOT EXISTS(SELECT 1 FROM file_jobs j2 JOIN file_plans p2 ON j2.plan_id=p2.id WHERE p2.worker_id=${worker} AND j2.status IN ('running','uploading'))
   ORDER BY j.created_at LIMIT 1 FOR UPDATE OF j`.execute(db)).rows[0]
  if(!job)return {job:null}
+ // A new database may appear in a previously approved folder between runs.
+ // Record the failed slot without giving the worker a lease to capture it.
+ if(databaseFolder(input.discovery,job.root)){
+  await sql`UPDATE file_jobs SET status='failed',error_code='DATABASE_FOLDER',finished_at=clock_timestamp()
+   WHERE id=${job.id}`.execute(db)
+  return {job:null}
+ }
  const lease=key()
  const multipart=input.version!=='1'
  await sql`UPDATE file_jobs SET status='running',protocol=${multipart?2:1},format=${image?'disk-image':null},

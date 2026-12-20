@@ -1,0 +1,128 @@
+import {useEffect,useState} from 'react'
+import {useQuery} from '@tanstack/react-query'
+import {ArrowUpRight,Check,ChevronRight,Cloud,Copy,Database,Download,Folder,HardDrive,History,Search,X} from 'lucide-react'
+import type {RecoveryCatalog} from '../server/recovery-catalog'
+import {engineName} from '../shared/engines'
+import {api,type Artifact,type ArtifactCheck} from './state'
+import {RecoveryHolds} from './recovery-holds'
+import {Badge,bytes,date,Empty,Modal} from './ui'
+import './recovery-center.css'
+
+type Point=RecoveryCatalog['rows'][number]
+const types={database:['Databases',Database],drive:['Google Drive',Cloud],folder:['Folders',Folder],image:['Disk images',HardDrive]} as const
+const format=(p:Point)=>p.kind==='image'?'Disk image':p.kind==='folder'?'Server folder':engineName(p.engine)
+const archived=(p:Point)=>p.kind==='image'||p.kind==='folder'
+const utc=(v:string)=>new Date(v).toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'UTC'})
+
+export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onJob:(id:string)=>void;onChanged:()=>void}){
+ const [kind,setKind]=useState(''),[day,setDay]=useState(''),[text,setText]=useState(''),[search,setSearch]=useState('')
+ const [source,setSource]=useState<Point|null>(null),[offset,setOffset]=useState(0),[selected,setSelected]=useState<Point|null>(null)
+ useEffect(()=>{const timer=setTimeout(()=>{setSearch(text.trim());setOffset(0)},250);return ()=>clearTimeout(timer)},[text])
+ const params=new URLSearchParams({offset:String(offset)})
+ if(kind)params.set('kind',kind)
+ if(day)params.set('day',day)
+ if(source)params.set('sourceId',source.sourceId)
+ if(search)params.set('search',search)
+ const path='/recovery/catalog?'+params.toString()
+ const list=useQuery({queryKey:['recovery-catalog',actor,path],queryFn:()=>api<RecoveryCatalog>(path),retry:false})
+ const data=list.data
+ function reset(){setOffset(0);setSource(null);setText('');setSearch('');setDay('');setKind('')}
+ return <>
+  <RecoveryHolds onSelectJob={onJob}/>
+  <section className="panel rc-panel" aria-label="Recovery points">
+   <div className="panel-heading"><div><h2>Recovery points</h2><p>Select a copy to check its details and choose where to recover it.</p></div>
+    {data&&<span className="rc-count" aria-live="polite">{data.total} {data.total===1?'copy':'copies'}</span>}
+   </div>
+   <div className="rc-filters">
+    <label className="rc-search"><Search size={16}/><input type="search" value={text} maxLength={100} aria-label="Search recovery points" placeholder="Search source, storage or SHA-256" onChange={e=>setText(e.target.value)}/></label>
+    <select aria-label="Recovery type" value={kind} onChange={e=>{setKind(e.target.value);setSource(null);setOffset(0)}}>
+      <option value="">All types</option>{Object.entries(types).map(([key,[title]])=><option value={key} key={key}>{title}</option>)}
+    </select>
+    <input type="date" aria-label="Backup day (UTC)" title="Backup day (UTC)" value={day} onChange={e=>{setDay(e.target.value);setOffset(0)}}/>
+    {(text||kind||day||source)&&<button type="button" className="secondary small" onClick={reset}>Clear</button>}
+   </div>
+   {source&&<button className="secondary small rc-source" onClick={()=>{setSource(null);setOffset(0)}}>{source.name}<X size={14}/></button>}
+   {list.error?<div className="notice error" role="alert">{list.error.message}<button className="secondary small" onClick={()=>void list.refetch()}>Retry</button></div>:
+    !data?<p className="panel-empty" role="status">Loading recovery points…</p>:!data.rows.length?
+     <Empty icon={<History size={22}/>} heading={kind||text||day||offset||source?'No matching copies':'No recovery points yet'} action={kind||text||day||offset||source?<button className="secondary" onClick={reset}>Show all copies</button>:undefined}>Retained snapshots and completed server archives appear here.</Empty>:
+     <>
+      <div className="rc-grid rc-head" aria-hidden="true"><span>Source</span><span>Saved · UTC</span><span>Storage</span><span>Size</span><span>Record</span><span/></div>
+      {data.rows.map(point=>{
+       const Icon=types[point.kind][1]
+       return <button key={point.kind+point.id} className="rc-grid rc-row" onClick={()=>setSelected(point)}>
+        <span className="rc-name"><span className={'rc-icon rc-'+point.kind}><Icon size={17}/></span><span><strong>{point.name}</strong><small>{format(point)}</small></span></span>
+        <time dateTime={point.createdAt}>{utc(point.createdAt)}</time><span className="rc-storage">{point.storage}</span>
+        <span className="rc-size">{bytes(point.size)}</span>
+        <span className="rc-status">{archived(point)?<span className="rc-published">Published</span>:<Badge status={point.availability??'unknown'}/>}</span>
+        <ChevronRight size={16}/>
+       </button>
+      })}
+      <div className="rc-footer"><span>Recorded status only · Times in UTC</span>
+       {(offset>0||offset+data.rows.length<data.total)&&<div className="actions">
+        <button className="secondary small" disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-12))}>Previous</button>
+        <span>{offset+1}–{offset+data.rows.length} of {data.total}</span>
+        <button className="secondary small" disabled={offset+data.rows.length>=data.total} onClick={()=>setOffset(offset+data.rows.length)}>Next</button>
+       </div>}
+      </div>
+     </>}
+  </section>
+  {selected&&<Modal title={archived(selected)?'Recover on another server':'Review recovery point'} onClose={()=>setSelected(null)}>
+    <PointDetails point={selected} actor={actor} canRestore={canRestore} onChanged={onChanged} onRestore={a=>{setSelected(null);onRestore(a)}} onHistory={()=>{reset();setSource(selected);setSelected(null)}}/>
+  </Modal>}
+ </>
+}
+
+function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory}:{point:Point;actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onChanged:()=>void;onHistory:()=>void}){
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState<ArtifactCheck>()
+ const snapshot=useQuery({queryKey:['artifact',actor,p.id],queryFn:()=>api<Artifact>('/backups/'+p.id),enabled:!archived(p),retry:false})
+ async function check(){
+  setBusy(true);setError('');setResult(undefined)
+  try{setResult(await api<ArtifactCheck>('/backups/'+p.id+'/check',{}));onChanged();await snapshot.refetch()}
+  catch(e){setError((e as Error).message)}finally{setBusy(false)}
+ }
+ const a=snapshot.data
+ return <div className="rc-details">
+  <div><h3>{p.name}</h3><p>{format(p)} · {utc(p.createdAt)} UTC · {bytes(p.size)}</p><p>Stored in {p.storage}</p></div>
+  <button className="rc-history" onClick={onHistory}><History size={14}/>All copies of this source</button>
+  <div className="rc-hash"><span>Archive SHA-256</span><code>{p.sha256}</code>
+   {p.manifestSha256&&<><span>Manifest SHA-256 · {p.partCount} parts</span><code>{p.manifestSha256}</code></>}
+  </div>
+  {archived(p)?<ServerRecovery point={p}/>:<>
+   {snapshot.error?<p className="form-error" role="alert">{snapshot.error.message}</p>:!a?<p role="status">Loading snapshot…</p>:<>
+    <p>Recorded availability · <strong>{a.availability}</strong>{a.checked_at?' · '+date(a.checked_at):' · No check recorded'}</p>
+    <p>{a.last_restore?.validation?.passed===true?'Last restore passed validation.':'No passing validation recorded for the last restore.'} A storage check only verifies object metadata.</p>
+    {result&&<p role="status">{result.message}</p>}
+    {error&&<p className="form-error" role="alert">{error}</p>}
+    {a.deletion_state&&a.deletion_state!=='active'?<p role="alert">This snapshot is reserved for cleanup.</p>:
+    <div className="actions"><button className="secondary" disabled={busy} onClick={()=>void check()}>{busy?'Checking…':'Check storage'}</button>
+     {canRestore?<button className="primary" disabled={busy||snapshot.isFetching||a.availability!=='present'||!!error||!!result?.stale} onClick={()=>onRestore(a)}>Choose destination<ChevronRight size={15}/></button>:<span>Restore access required</span>}
+    </div>}
+   </>}
+  </>}
+ </div>
+}
+
+function ServerRecovery({point:p}:{point:Point}){
+ const image=p.kind==='image',multi=p.partCount>0
+ const [remote,setRemote]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState('')
+ const command='python3 -I steelkeep-'+p.id+'.py --input '+(multi?'manifest.json':'archive.tar')+(multi?(remote?' --remote drive:backups':' --parts ./parts'):'')+' --key '+(image?'./identity.txt':'./password')+' --target ./recovered'
+ async function download(){
+  try{(await import('./recovery-kit')).recoveryKit(p);setError('')}catch(e){setError((e as Error).message)}
+ }
+ return <>
+  <ol>
+   <li>Save the original <a href={'https://drive.google.com/open?id='+encodeURIComponent(p.fileId!)} target="_blank" rel="noreferrer">{multi?'manifest.json':'archive.tar'} <ArrowUpRight size={12}/></a> from Drive. Check the hashes above against your independent record.</li>
+   <li>Use a private directory on an isolated Linux host with Python 3.10+, {image?'age and zstd':'Restic'}. Allow space for staging, restored data and 8 GiB free. Keep the {image?'age identity':'original password'} in a private file.</li>
+   <li>{multi?(remote?'Set your rclone folder in the command.':'Place all original parts in ./parts. '):''} Run as a non-root user. The target must be new.</li>
+  </ol>
+  {multi&&<label>Archive parts <select value={remote?'remote':'local'} onChange={e=>setRemote(e.target.value==='remote')}><option value="local">Local directory</option><option value="remote">Google Drive via rclone</option></select></label>}
+  <div className="rc-command"><pre>{command}</pre><button type="button" className="icon-button" aria-label={copied===command?'Command copied':'Copy recovery command'} onClick={async()=>{
+    try{await navigator.clipboard.writeText(command);setCopied(command);setError('')}catch{setError('Select the command above to copy it manually.')}
+  }}>{copied===command?<Check size={15}/>:<Copy size={15}/>}</button></div>
+  <p>{image?'The kit writes verified raw files. Import copies to new volumes and test boot offline.':'Check the restored files before switching applications over.'} The kit contains tools and hashes only.</p>
+  {error&&<p role="alert" className="form-error">{error}</p>}
+  <div className="actions"><button className="primary" onClick={()=>void download()}><Download size={15}/>Download recovery kit</button>
+   <a href={'https://github.com/grootbro/steelkeep/blob/main/docs/'+(image?'disk-images':'server-file-recovery')+'.md'} target="_blank" rel="noreferrer">Recovery guide <ArrowUpRight size={12}/></a>
+  </div>
+ </>
+}

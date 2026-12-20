@@ -201,6 +201,10 @@ try {
       )`.execute(trx)
       await sql`INSERT INTO steelkeep_migrations(version) VALUES(18)`.execute(trx)
     }
+    if(!versions.has(19)){
+      await sql`ALTER TABLE file_workers ADD COLUMN discovery jsonb`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(19)`.execute(trx)
+    }
   })
   console.log('Steelkeep metadata schema ready')
 } finally { await db.destroy() }
