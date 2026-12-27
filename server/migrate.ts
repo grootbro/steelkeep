@@ -236,6 +236,36 @@ try {
         FOR EACH ROW EXECUTE FUNCTION steelkeep_queue_file_notifications()`.execute(trx)
       await sql`INSERT INTO steelkeep_migrations(version) VALUES(20)`.execute(trx)
     }
+    if(!versions.has(21)){
+      await sql`CREATE TABLE restore_check_runner(
+        singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),heartbeat_at timestamptz NOT NULL
+      )`.execute(trx)
+      await sql`CREATE TABLE restore_check_plans(
+        plan_id uuid PRIMARY KEY REFERENCES plans,revision integer NOT NULL CHECK(revision>0),
+        enabled boolean NOT NULL,frequency text NOT NULL CHECK(frequency IN ('daily','weekly')),
+        weekday smallint NOT NULL CHECK(weekday BETWEEN 0 AND 6),hour smallint NOT NULL CHECK(hour BETWEEN 0 AND 23),
+        next_due timestamptz,CHECK(enabled=(next_due IS NOT NULL))
+      )`.execute(trx)
+      await sql`CREATE TABLE restore_checks(
+        id uuid PRIMARY KEY,plan_id uuid NOT NULL REFERENCES plans,artifact_id uuid REFERENCES artifacts,
+        actor text NOT NULL,request_key uuid,due_at timestamptz,
+        status text NOT NULL CHECK(status IN ('queued','running','succeeded','failed')),
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp(),started_at timestamptz,finished_at timestamptz,
+        sha256 text,size bigint,tables integer,rows bigint,error_code text,
+        UNIQUE(actor,request_key),UNIQUE(plan_id,due_at),CHECK((due_at IS NULL)<>(request_key IS NULL)),
+        CHECK(status='failed' OR artifact_id IS NOT NULL),
+        CHECK((status IN ('succeeded','failed'))=(finished_at IS NOT NULL)),
+        CHECK((status='failed')=(error_code IS NOT NULL)),
+        CHECK(status<>'succeeded' OR (started_at IS NOT NULL AND sha256 IS NOT NULL AND size IS NOT NULL
+          AND tables IS NOT NULL AND rows IS NOT NULL))
+      )`.execute(trx)
+      await sql`CREATE UNIQUE INDEX restore_check_one_active_per_plan ON restore_checks(plan_id)
+        WHERE status IN ('queued','running')`.execute(trx)
+      await sql`CREATE UNIQUE INDEX restore_check_one_sandbox ON restore_checks(status) WHERE status='running'`.execute(trx)
+      await sql`CREATE INDEX restore_check_recent ON restore_checks(plan_id,created_at DESC,id DESC)`.execute(trx)
+      await sql`CREATE INDEX restore_check_proof ON restore_checks(artifact_id,finished_at DESC) WHERE status='succeeded'`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(21)`.execute(trx)
+    }
   })
   console.log('Steelkeep metadata schema ready')
 } finally { await db.destroy() }

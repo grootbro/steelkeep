@@ -21,6 +21,7 @@
 .rc-proof,.rc-status small{display:block;font-size:11px;color:var(--muted);line-height:1.45}
 .rc-proof>span{display:flex;align-items:center;gap:4px;color:var(--good);font-weight:600}
 .rc-status small,.rc-proof time{display:block;margin-top:3px}
+.rc-proof time+span{margin-top:6px}
 .rc-head{font-size:11px;background:var(--ground);font-weight:550}
 .rc-row{background:transparent;font-size:12px;font-variant-numeric:tabular-nums;transition:background-color .13s}
 .rc-row:hover,.rc-row:focus-visible,.rc-icon,.rc-published,.rc-hash,.rc-details pre{background:var(--raised)}

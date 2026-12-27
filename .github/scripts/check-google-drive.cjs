@@ -46,7 +46,7 @@ async function seed() {
       (SELECT count(*)::int FROM owner_account) AS owners,
       (SELECT count(*)::int FROM runs) AS runs,
       (SELECT count(*)::int FROM artifacts) AS artifacts`)).rows[0]
-    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 20, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
+    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 21, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
     const rows = [
       { id: sourceConnection, name: 'Synthetic work documents', kind: 'google_drive', folder: sourceFolder, purpose: 'source' },
       { id: currentStorage, name: 'Synthetic Drive archive storage', kind: 'google_drive_storage', folder: archiveFolder, purpose: 'storage' },
@@ -112,6 +112,13 @@ async function captureDashboard({ browser, storageState }) {
     await saveJob({ source: mongo, archive: s3, created: new Date(now - 17 * minute), size: 59 * 2 ** 20 })
     await saveJob({ source: postgres, archive: s3, created: new Date(now - 6 * minute), status: 'running' })
     await saveJob({ source: sourceConnection, archive: currentStorage, created: new Date(now - 2 * minute), status: 'queued' })
+    const pgPlan=randomUUID()
+    await db.query("INSERT INTO plans(id,name,source_id,storage_id,timezone) VALUES ($1,'Billing · nightly',$2,$3,'UTC')",[pgPlan,postgres,currentStorage])
+    await db.query("UPDATE runs SET plan_id=$1 WHERE source_id=$2 AND storage_id=$3 AND type='backup'",[pgPlan,postgres,currentStorage])
+    await db.query('INSERT INTO restore_check_runner(heartbeat_at) VALUES (now())')
+    await db.query(`INSERT INTO restore_checks(id,plan_id,artifact_id,actor,request_key,status,started_at,finished_at,sha256,size,tables,rows)
+      SELECT gen_random_uuid(),$1,a.id,'fixture',gen_random_uuid(),'succeeded',now()-interval '90 seconds',now(),a.sha256,a.size,12,2140
+      FROM artifacts a JOIN runs r ON r.id=a.run_id WHERE r.plan_id=$1 ORDER BY a.created_at DESC LIMIT 1`,[pgPlan])
     const worker = randomUUID(), imageWorker = randomUUID()
     await db.query("INSERT INTO file_workers(id,name,roots,version,heartbeat_at) VALUES ($1,'Recovery host',ARRAY['system'],'2-image',now()-interval '2 hours')",[imageWorker])
     const discovery = {observedAt:new Date().toISOString(),engines:['postgres','mongodb'],containers:4,partial:false,folders:[{root:'uploads',kinds:['uploads']},{root:'app',kinds:['compose','config']}]}

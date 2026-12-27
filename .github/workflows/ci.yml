@@ -35,6 +35,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  restore-checks:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [17, 18]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -I -m py_compile scripts/steelkeep-restore-checks.py scripts/steelkeep-owner-password
+          docker pull postgres:${{ matrix.pg }}-alpine
+          STEELKEEP_ACCEPTANCE=synthetic-postgres python3 -I tests/postgres-sandbox.py --image postgres:${{ matrix.pg }}-alpine
+
   postgres-native:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.postgres_native_only }}
     uses: ./.github/workflows/postgres-native.yml
@@ -103,7 +120,7 @@ jobs:
           head -c 32 /dev/urandom > "$STEELKEEP_KEY_FILE"
           openssl rand -hex 32 > "$STEELKEEP_TOKEN_FILE"
       - run: bun server/migrate.ts
-      - run: bun test tests/google-drive.integration.test.ts tests/worker-recovery.integration.test.ts tests/schedule-alerts.integration.test.ts tests/worker-probes.integration.test.ts tests/server-files.integration.test.ts tests/schedule-health.integration.test.ts tests/recovery-catalog.integration.test.ts
+      - run: bun test tests/google-drive.integration.test.ts tests/worker-recovery.integration.test.ts tests/schedule-alerts.integration.test.ts tests/worker-probes.integration.test.ts tests/server-files.integration.test.ts tests/schedule-health.integration.test.ts tests/recovery-catalog.integration.test.ts tests/restore-checks.integration.test.ts tests/reset-owner.integration.test.ts
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.drive_ui_only }}
       - run: bun run build
       - name: Use Ubuntu package sources on the disposable runner
