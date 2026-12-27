@@ -1,5 +1,7 @@
 # Google Drive
 
+When restoring a Drive folder, choose an empty destination outside the original source tree. The target grant must be able to trace its parents to My Drive. Steelkeep checks the path during review and again before writing. If the parent chain cannot be verified, choose another folder.
+
 Steelkeep's native Drive integration has two roles:
 
 - **A backup source:** capture a selected Drive folder into an encrypted file archive,

@@ -9,7 +9,7 @@ import './retention.css'
 export type {RetentionPolicy,RetentionSettings,RetentionPreview,RetentionJob,RetentionRun,RetentionLock} from './retention-types'
 import type {RetentionPolicy,RetentionSettings,RetentionPreview,RetentionJob,RetentionRun,RetentionLock} from './retention-types'
 const policyKey=(policy:RetentionPolicy)=>JSON.stringify(policy)
-const reasonLabels:Record<string,string>={expired_days:'Older than retention period',outside_gfs:'Outside the retained tiers',locked:'Snapshot locked',restore_review:'Reserved for restore review',restore_active:'Restore in progress',restore_uncertain:'Restore outcome requires review',deletion_reserved:'Cleanup already reserved'}
+const reasonLabels:Record<string,string>={expired_days:'Older than retention period',outside_gfs:'Outside the retained tiers',locked:'Snapshot locked',restore_review:'Reserved for restore review',restore_active:'Restore in progress',restore_uncertain:'Restore outcome requires review',availability_unconfirmed:'Availability not confirmed',last_available:'Last available snapshot',deletion_reserved:'Cleanup already reserved'}
 const canDelete=(scopes:readonly string[])=>scopes.includes('backup:delete')
 function errorMessage(error:unknown){if(error instanceof ApiError&&error.status===403)return 'Your current session does not have permission for this action. Sign in again if an owner session predates cleanup permissions; agent permissions must be granted explicitly.';return error instanceof Error?error.message:'The server did not return a result.'}
 function uncertain(error:unknown){return !(error instanceof ApiError)||error.status>=500}

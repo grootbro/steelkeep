@@ -1,3 +1,4 @@
+import {planRevision} from './plan-revision'
 import {dashboardSummary} from './dashboard-summary'
 import {isStorageKind,isSourceKind} from '../shared/connections'
 import {storageClient,openStoredArchive,storedHead,driveClient,assertDriveStorageOutsideSource,type StorageConfig,type S3Secret} from './storage'
@@ -319,6 +320,7 @@ export class Services {
   const row=await this.db.transaction().execute(async trx=>{
    const current=await trx.selectFrom('plans').selectAll().where('id','=',id).forUpdate().executeTakeFirst()
    if(!current)throw new AppError('NOT_FOUND','Plan not found.',404)
+   if(input.revision!==planRevision(current))throw new AppError('PLAN_CHANGED','Plan settings changed. Reopen the plan to review the latest settings before saving.',409)
    if(current.retention_enabled&&current.timezone!==input.timezone)throw new AppError('RETENTION_POLICY_ENABLED','Disable cleanup before changing the timezone used by its retention periods.',409)
    let next:Date|null=null
    if(input.enabled&&cron){

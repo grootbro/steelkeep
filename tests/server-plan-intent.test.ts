@@ -1,5 +1,13 @@
 import {expect,test} from 'bun:test'
-import {rememberFolder,takeFolder} from '../src/server-plan-intent'
+import {fileRunRefused,rememberFolder,takeFolder} from '../src/server-plan-intent'
+
+test('a lost response can still be reconciled after authentication and proxy errors',()=>{
+ for(const status of [401,403,404,408,409,429,502])expect(fileRunRefused(status)).toBe(false)
+ expect(fileRunRefused(401,'PLAN_DISABLED')).toBe(false)
+ expect(fileRunRefused(409,'LEASE_LOST')).toBe(false)
+ expect(fileRunRefused(409,'PLAN_DISABLED')).toBe(true)
+ expect(fileRunRefused(409,'PLAN_BUSY')).toBe(true)
+})
 
 const choice={actor:'owner-1',workerId:'00000000-0000-4000-8000-000000000001',root:'uploads'}
 function memoryStorage():Storage{

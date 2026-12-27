@@ -4,10 +4,11 @@ import type {Schema,RetentionJob} from './db'
 import {AppError} from './security'
 import {authorize,type Principal} from './auth'
 import {audit} from './agents'
+import {planRevision} from './plan-revision'
 import {retentionPolicy,selectRetention,retentionScanLimit,retentionBatchLimit,type RetentionPolicy,type RetentionRow} from './retention-policy'
 
 export function planRetention(plan:Selectable<Schema['plans']>){return {policy:plan.retention_policy,enabled:plan.retention_enabled,revision:plan.retention_revision,timezone:plan.timezone,lastEvaluatedAt:plan.retention_checked_at,lastErrorCode:plan.retention_error_code,lastErrorMessage:plan.retention_error_message}}
-export function retainedPlanDto(plan:Selectable<Schema['plans']>){const {retention_policy:_,retention_enabled:__,retention_revision:___,retention_checked_at:____,retention_error_code:_____,retention_error_message:______,...rest}=plan;return {...rest,retention:planRetention(plan)}}
+export function retainedPlanDto(plan:Selectable<Schema['plans']>){const {retention_policy:_,retention_enabled:__,retention_revision:___,retention_checked_at:____,retention_error_code:_____,retention_error_message:______,...rest}=plan;return {...rest,revision:planRevision(plan),retention:planRetention(plan)}}
 export function retentionJobDto(job:Selectable<RetentionJob>){return {id:job.id,kind:job.kind,planId:job.plan_id,artifactId:job.artifact_id,status:job.status,attempt:job.attempt,maxAttempts:job.max_attempts,nextAttemptAt:job.next_attempt_at,errorCode:job.error_code,errorMessage:job.error_message,createdAt:job.created_at,finishedAt:job.finished_at}}
 function uuid(value:string){if(typeof value!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))throw new AppError('INVALID_ID','Use a valid resource identifier.');return value}
 function requestKey(value:string){if(typeof value!=='string'||value.length<16||value.length>160||/[\r\n\0]/.test(value))throw new AppError('INVALID_REQUEST_KEY','Use a request key of 16 to 160 characters.');return value}
@@ -15,7 +16,7 @@ function requestKey(value:string){if(typeof value!=='string'||value.length<16||v
 export async function retentionSelection(db:Kysely<Schema>,plan:Selectable<Schema['plans']>,policy=plan.retention_policy,includeReservedId?:string){
  policy=retentionPolicy(policy)
  const clock=await sql<{now:Date;cutoff:Date}>`SELECT clock_timestamp() AS now,((clock_timestamp() AT TIME ZONE ${plan.timezone})-make_interval(days=>${policy.mode==='days'?policy.days:0})) AT TIME ZONE ${plan.timezone} AS cutoff`.execute(db)
- const rows=await sql<RetentionRow>`SELECT a.id,a.created_at,a.size::text,a.retention_locked,a.deletion_state,
+ const rows=await sql<RetentionRow>`SELECT a.id,a.created_at,a.size::text,a.retention_locked,a.deletion_state,a.availability,
  CASE WHEN EXISTS(SELECT 1 FROM restore_intents i WHERE i.artifact_id=a.id AND i.consumed_run_id IS NULL AND i.expires_at>clock_timestamp()) THEN 'restore_review'
  WHEN EXISTS(SELECT 1 FROM runs rr WHERE rr.artifact_id=a.id AND rr.type='restore' AND rr.status IN ('queued','running','cancelling')) THEN 'restore_active'
  WHEN EXISTS(SELECT 1 FROM target_blocks b JOIN runs rr ON rr.id=b.run_id WHERE rr.artifact_id=a.id AND NOT(rr.status='succeeded' AND coalesce(rr.validation->>'passed'='true',false) AND coalesce(rr.validation->>'status'='passed',false))) THEN 'restore_uncertain'

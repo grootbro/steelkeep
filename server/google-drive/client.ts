@@ -103,14 +103,14 @@ export class GoogleDriveClient{
    if(workerChunk&&rateLimited){
     const header=response.headers.get('retry-after')
     const delay=header===null?0:/^\d+$/.test(header)?Number(header)*1000:Date.parse(header)-Date.now()
-    if(!Number.isFinite(delay)||delay>15000)throw requestFailure(response.status,true)
+    if(!Number.isFinite(delay)||delay>15000)throw requestFailure(429,true)
     await pause(Math.max(delay,500*2**attempt),signal)
     // An empty status probe can be repeated. Reconcile the offset before
     // retrying a data PUT, even if Drive answered with a throttle error.
     if(init.body===undefined&&attempt<2)continue
     throw new AppError('GOOGLE_DRIVE_WRITE_UNCERTAIN','Google Drive rate limited this upload. Check the original session offset.',409)
    }
-   if(!again)throw requestFailure(response.status,!read)
+   if(!again)throw requestFailure(rateLimited?429:response.status,!read)
    if(refresh)forceRefresh=true
    else{const retryAfter=response.headers.get('retry-after'),after=retryAfter===null?NaN:Number(retryAfter);await pause(Number.isFinite(after)&&after>=0?Math.min(2000,after*1000):250*2**attempt,signal)}
   }
@@ -120,6 +120,10 @@ export class GoogleDriveClient{
   const result=object(await json(await this.request(this.url('/about',{fields:'user(permissionId,emailAddress,displayName)'})))),user=object(result.user)
   const permissionId=text(user.permissionId,200);if(!/^[A-Za-z0-9_-]+$/.test(permissionId))throw invalid()
   return {permissionId,...(user.emailAddress===undefined?{}:{emailAddress:text(user.emailAddress,320)}),...(user.displayName===undefined?{}:{displayName:text(user.displayName,200)})}
+ }
+ async myDriveRootId(){
+  const root=object(await json(await this.request(this.url('/files/root',{fields:'id'}))))
+  return driveId(text(root.id,200))
  }
  async metadata(id:string){const file=driveFile(await json(await this.request(this.url('/files/'+driveId(id),{fields,supportsAllDrives:'true'}))));if(file.id!==id)throw invalid();return file}
  async children(folderId:string,options:{driveId?:string;pageToken?:string}={}):Promise<{files:DriveFile[];nextPageToken?:string}>{

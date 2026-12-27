@@ -21,7 +21,7 @@ const supportedExports=new Set(['application/vnd.google-apps.document','applicat
 const profile='google-drive-folder-v1'
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const byId=(a:{id:string},b:{id:string})=>a.id<b.id?-1:a.id>b.id?1:0
-type DriveSourceClient=Pick<GoogleDriveClient,'account'|'metadata'|'children'|'download'|'export'|'generateIds'|'createFolder'|'uploadFile'>
+type DriveSourceClient=Pick<GoogleDriveClient,'account'|'myDriveRootId'|'metadata'|'children'|'download'|'export'|'generateIds'|'createFolder'|'uploadFile'>
 
 export type DriveArchiveEntry={id:string;parentId:string;name:string;mimeType:string;version:string;modifiedTime?:string;kind:'folder'|'file';archiveName?:string;archiveMimeType?:string;size?:number;sha256?:string}
 export type DriveArchiveInventory={format:1;profile:typeof profile;archiveId:string;rootId:string;rootName:string;sourceAccountId:string;capturedAt:string;consistency:'version-checked-folder-inventory';entries:DriveArchiveEntry[]}
@@ -157,7 +157,28 @@ export class GoogleDriveAdapter implements EngineAdapter {
   this.root=root;return identity
  }
  async empty(){await this.identity();for await(const child of this.children(this.folder())){if(!child.trashed)return false}return true}
- async restrictedRestoreRole(){if(this.options.config.restoreTarget!==true)throw new AppError('TARGET_NOT_DESIGNATED','Choose a Drive folder explicitly designated for recovery.');await this.identity();if(this.root?.capabilities.canAddChildren!==true)throw new AppError('GOOGLE_DRIVE_TARGET_PERMISSION','The connected Google grant cannot create files in the designated recovery folder.')}
+ async restrictedRestoreRole(expected?:Manifest){
+  if(this.options.config.restoreTarget!==true)throw new AppError('TARGET_NOT_DESIGNATED','Choose a Drive folder explicitly designated for recovery.')
+  await this.identity()
+  if(this.root?.capabilities.canAddChildren!==true)throw new AppError('GOOGLE_DRIVE_TARGET_PERMISSION','The connected Google grant cannot create files in the designated recovery folder.')
+  if(expected)await this.assertOutsideSource(expected.database)
+ }
+ private async assertOutsideSource(source:string){
+  // An inaccessible parent may look like a root. Require the actual My Drive
+  // root and reject cycles, moved folders and ambiguous parent chains.
+  const rootId=await this.client.myDriveRootId(),seen=new Set<string>()
+  let id=this.folder()
+  while(seen.size<64&&!seen.has(id)){
+   if(id===source)throw new AppError('SOURCE_TARGET_CONFLICT','The recovery folder must be distinct from and outside the recorded Drive source.')
+   if(id===rootId)return
+   seen.add(id)
+   await this.checkpoint()
+   const folder=await this.client.metadata(id)
+   if(folder.id!==id||folder.trashed||folder.driveId||folder.mimeType!==folderMime||folder.parents.length!==1)break
+   id=folder.parents[0]
+  }
+  throw new AppError('GOOGLE_DRIVE_TREE_UNCERTAIN','Choose a separate recovery folder with a verifiable path to My Drive.')
+ }
  private async *children(folder:string){let pageToken:string|undefined;const seen=new Set<string>();do{await this.checkpoint();const response=await this.client.children(folder,{pageToken});for(const file of response.files)yield file;pageToken=response.nextPageToken;if(pageToken){if(seen.has(pageToken)||seen.size>maxEntries)throw new AppError('GOOGLE_DRIVE_PAGINATION_INVALID','Drive returned an ambiguous folder listing.');seen.add(pageToken)}}while(pageToken)}
  private async inventory():Promise<{identity:Identity;root:DriveFile;entries:DriveArchiveEntry[]}>{
   const identity=await this.identity(),root=this.root!,entries:DriveArchiveEntry[]=[],seen=new Set([root.id]),pending=[{id:root.id,depth:0}]
@@ -252,7 +273,7 @@ export class GoogleDriveAdapter implements EngineAdapter {
   }finally{await rm(temporary,{recursive:true,force:true})}
  }
  async restore(file:string,dir:string,signal:AbortSignal,expected:Manifest){
-  this.signal=AbortSignal.any([this.options.signal,signal]);const identity=await this.identity();await this.restrictedRestoreRole()
+  this.signal=AbortSignal.any([this.options.signal,signal]);const identity=await this.identity();await this.restrictedRestoreRole(expected)
   const recorded=driveManifestInventory(expected)
   if(identity.database===recorded.rootId||identity.binding===expected.binding)throw new AppError('SOURCE_TARGET_CONFLICT','The recovery folder must be distinct from the recorded Drive source.')
   const archive=await openArchive(file,dir,this.signal)
@@ -264,6 +285,7 @@ export class GoogleDriveAdapter implements EngineAdapter {
     const [id]=await this.client.generateIds(1);if(!id||ids.has(entry.id))throw invalidArchive()
     const appProperties={steelkeepArchiveId:recorded.archiveId,steelkeepSourceId:entry.id},parentId=ids.get(entry.parentId)!
     // New IDs only. Any ambiguous write leaves the shared durable target reservation intact.
+    if(ids.size===1)await this.assertOutsideSource(recorded.rootId)
     const created=entry.kind==='folder'?await this.client.createFolder({id,parentId,name:entry.name,appProperties}):await this.client.uploadFile({id,parentId,name:entry.archiveName!,mimeType:entry.archiveMimeType!,body:Bun.file(archive.plainFile).slice(archive.files.get(entry.id)!.offset,archive.files.get(entry.id)!.offset+entry.size!),...(entry.modifiedTime?{modifiedTime:entry.modifiedTime}:{}),appProperties})
     if(created.id!==id||created.trashed||created.parents.length!==1||created.parents[0]!==parentId)throw new AppError('GOOGLE_DRIVE_RESTORE_UNCERTAIN','Drive did not confirm the newly created recovery entry; reconcile the reserved target before another operation.')
     ids.set(entry.id,id)

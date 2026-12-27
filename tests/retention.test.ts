@@ -1,9 +1,30 @@
 import {test,expect} from 'bun:test'
 import {retentionPolicy,selectRetention,type RetentionRow} from '../server/retention-policy'
 
-const row=(id:string,created:string,extra:Partial<RetentionRow>={}):RetentionRow=>({id,created_at:new Date(created),size:'10',retention_locked:false,deletion_state:'active',pin:null,...extra})
+const row=(id:string,created:string,extra:Partial<RetentionRow>={}):RetentionRow=>({id,created_at:new Date(created),size:'10',retention_locked:false,deletion_state:'active',availability:'present',pin:null,...extra})
 const now=new Date('2026-10-31T10:00:00Z'),cutoff=new Date('2026-10-17T10:00:00Z')
 
+test('unavailable snapshots never displace the last available snapshot, including at execution time',()=>{
+ const policy={mode:'gfs' as const,keepDaily:1,keepWeekly:0,keepMonthly:0}
+ for(const availability of ['missing','unknown','changed']){
+  const recent=row('new','2026-10-30',{availability}),older=row('old','2026-10-29')
+  for(const state of ['active','queued','deleting']){
+   const result=selectRetention([recent,{...older,deletion_state:state}],policy,now,'UTC',cutoff,'old')
+   expect(result.candidates).toEqual([])
+   expect(result.protectedRows).toEqual([{id:'new',reason:'availability_unconfirmed'}])
+   expect(result.survivorId).toBe('old')
+  }
+ }
+})
+test('expired snapshots retain a live fallback outside calendar windows and pending deletions',()=>{
+ const snapshots=[row('reserved','2025-10-02',{deletion_state:'queued'}),row('a','2025-10-01'),row('b','2025-09-28')]
+ for(const policy of [{mode:'days' as const,days:14},{mode:'gfs' as const,keepDaily:0,keepWeekly:1,keepMonthly:0}]){
+  const result=selectRetention(snapshots,policy,now,'UTC',cutoff)
+  expect(result.candidates.map(r=>r.id)).toEqual(['b'])
+  expect(result.protectedRows).toContainEqual({id:'a',reason:'last_available'})
+  expect(result.survivorId).toBe('a')
+ }
+})
 test('retention defaults retain all and invalid or empty destructive policies are refused',()=>{
  expect(retentionPolicy({mode:'keep_all'})).toEqual({mode:'keep_all'})
  expect(selectRetention([row('old','2020-01-01')],{mode:'keep_all'},now,'UTC',cutoff).candidates).toEqual([])

@@ -2,6 +2,10 @@ export type FolderChoice={workerId:string;root:string}
 export type ServerPlanIntent=FolderChoice&{actor:string}
 export type ServerPlanReview=ServerPlanIntent&{storageId:string}
 
+// Only explicit service rejections prove there is no job for this request key.
+export const fileRunRefused=(status:number,code?:string)=>
+  status===409&&(code==='PLAN_BUSY'||code==='PLAN_DISABLED')
+
 const slot='steelkeep.server-folder.oauth.v1'
 const lifetime=10*60*1000
 

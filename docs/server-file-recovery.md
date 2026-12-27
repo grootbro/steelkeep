@@ -191,11 +191,25 @@ against a separate recovered database before any cutover.
   the encrypted archive must fit within 5 TiB. The worker requires an available
   lease and a valid job throughout transfer. Keep the reverse proxy request
   limit at least 128 MiB and allow enough time for a part to reach Drive.
-- Route each job to the same API process and let active transfers finish before
-  deploying updates. If the running archive digest is unavailable, finalization
-  reads all verified parts back from Drive. That extra transfer can exceed the
-  timeout on large jobs. An incomplete upload can leave parts in Drive. Check
-  the job status and manifest before using or attempting to replace an archive.
+- Keeping a job on one API process avoids an extra transfer. If the running
+  archive digest is lost, Steelkeep records a verification job in PostgreSQL.
+  The installation worker rereads the parts from Drive in the background,
+  validates their individual and combined SHA-256 values and publishes the
+  manifest. The original seven-day assignment deadline still applies. A crash
+  before manifest reservation allows the readback to restart. Once a manifest
+  ID is reserved, an uncertain publication requires reconciliation.
+- Deploy the API and installation worker first. Replace the Python script
+  when the remote worker is idle, preserving its credentials and permissions.
+  Restart that worker to load the new script. Earlier v2 clients can acknowledge
+  the handoff before verification finishes. Updated clients poll the result
+  without resubmitting the publication. Check for a **Succeeded** job and its
+  manifest before using the archive. A failed upload can leave parts in Drive.
+- In **Servers**, each plan links to its latest job even outside the recent
+  100. Use `GET /api/v1/server-files/jobs/{id}` or MCP `get_server_file_job`
+  for a specific ID. After losing a manual run response, choose **Recover
+  result** in the same tab to reuse its request key. Clients editing schedules
+  can supply `expected` with the previously read `cron`, `timezone` and
+  `enabled`. On `SCHEDULE_CHANGED`, reload the plan before saving again.
 - Limit each folder to 20,000 entries and at most 48 nested path components.
   Capture checks available space as the files and repository are written.
   Reserve 8 GiB on each filesystem plus roughly 2.2 times the uncompressed

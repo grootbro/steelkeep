@@ -27,8 +27,13 @@ HEADROOM = 64 * 1024**2
 MAX_ENTRIES = 20000
 HEX = r'[a-f0-9]{64}'
 ALIAS = r'[a-z][a-z0-9_-]{0,47}'
-UNSAFE = {'pg_wal', 'pg_version', 'ibdata1', 'wiredtiger', 'dump.rdb',
-          'appendonly.aof', 'appendonlydir', 'overlay2', 'pgdata', 'mongod.lock'}
+DATA_MARKERS = {
+    'pg_version': 'postgres',
+    'ibdata1': 'mysql', 'aria_log_control': 'mariadb', 'wiredtiger': 'mongodb',
+    'dump.rdb': 'redis', 'appendonly.aof': 'redis', 'master.mdf': 'mssql',
+}
+DATA_DIRECTORIES = {'pg_wal': 'postgres', 'appendonlydir': 'redis'}
+UNSAFE = set(DATA_MARKERS) | set(DATA_DIRECTORIES) | {'overlay2', 'pgdata', 'mongod.lock'}
 SKIP = {'.cache', '.git', 'node_modules', '__pycache__'}
 
 
@@ -311,7 +316,7 @@ def request(origin, token, action, body, headers=None):
                            headers={'Authorization': 'Bearer ' + token,
                                     **(headers or {'Content-Type': 'application/json'})})
         response = connection.getresponse()
-        if action in ('part', 'heartbeat') and response.status in (408, 429, 500, 502, 503, 504):
+        if action in ('part', 'heartbeat', 'complete') and response.status in (408, 429, 500, 502, 503, 504):
             raise ConnectionError('Worker request temporarily unavailable')
         if action in ('upload', 'part', 'complete') and 400 <= response.status < 500:
             raise Failure('UPLOAD_FAILED')
@@ -374,7 +379,24 @@ def publish_parts(send, claim, source, lost, part_bytes, limit, format):
         del chunk
     require(count > 0 and not lost.is_set())
     report = {'size': size, 'sha256': digest.hexdigest(), 'parts': count, 'format': format}
-    require(send('complete', {**claim, **report})['ok'] is True)
+    completion = {**claim, **report}
+    transient = (ConnectionError, TimeoutError, http.client.IncompleteRead, json.JSONDecodeError)
+    try:
+        result = send('complete', completion)
+    except transient:
+        # The POST may have committed. Query its exact receipt, never repeat it.
+        result = {'pending': True}
+    retries = 0
+    while result.get('pending') is True:
+        time.sleep(5)
+        try:
+            result = send('complete', {**completion, 'statusOnly': True})
+            retries = 0
+        except transient:
+            retries += 1
+            if retries >= 6:
+                raise
+    require(result['ok'] is True, 'UPLOAD_UNCONFIRMED')
     return report
 
 
@@ -402,12 +424,6 @@ PROCESSES = {
     b'clickhouse': 'clickhouse', b'clickhouse-serv': 'clickhouse', b'sqlservr': 'mssql',
 }
 CONTAINER = re.compile(rb'/(?:docker/|docker-|cri-containerd-|crio-|libpod-)([0-9a-f]{64})(?:\.scope)?(?:/|\s|$)')
-DATA_MARKERS = {
-    'pg_version': 'postgres',
-    'ibdata1': 'mysql', 'aria_log_control': 'mariadb', 'wiredtiger': 'mongodb',
-    'dump.rdb': 'redis', 'appendonly.aof': 'redis', 'master.mdf': 'mssql',
-}
-DATA_DIRECTORIES = {'pg_wal': 'postgres', 'appendonlydir': 'redis'}
 
 
 def discover(roots, proc=Path('/proc')):

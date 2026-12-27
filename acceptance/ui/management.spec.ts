@@ -78,6 +78,37 @@ async function navigate(page:Page,label:string){
   await page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:label,exact:true}).click()
   await expect(page.getByRole('heading',{name:label,exact:true,level:1})).toBeVisible()
 }
+
+test('Dashboard chart ranges and mobile navigation keep focus and scroll in the workspace',async({page})=>{
+  const secrets=new Map<string,string>()
+  try{
+    await login(page,secrets)
+    await navigate(page,'Dashboard')
+    const chart=page.locator('.dashboard-activity')
+    for(const days of [7,30,14]){
+      const period=chart.getByRole('button',{name:days+' days',exact:true})
+      await period.click()
+      await expect(period).toHaveAttribute('aria-pressed','true')
+      await expect(chart.locator('.dashboard-chart-day')).toHaveCount(days)
+    }
+    await page.setViewportSize({width:390,height:844})
+    const opener=page.getByRole('button',{name:'Open navigation'})
+    await opener.click()
+    const drawer=page.getByRole('dialog',{name:'Workspace menu'})
+    await expect(drawer.getByRole('button',{name:'Close navigation'})).toBeFocused()
+    await expect(page.locator('body')).toHaveCSS('position','fixed')
+    await page.keyboard.press('Tab')
+    await expect(drawer.locator(':focus')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(drawer).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    await expect(page.locator('body')).not.toHaveCSS('position','fixed')
+    await opener.click()
+    await page.setViewportSize({width:1440,height:1000})
+    await expect(drawer).toHaveCount(0)
+    await expect(page.getByRole('navigation',{name:'Main navigation'})).toBeVisible()
+  }finally{secrets.clear()}
+})
 async function command(page:Page,path:string,method:string,action:()=>Promise<unknown>,status=200):Promise<Response>{
   const pending=page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()===method)
   try{await action();const reply=await pending;expect(reply.status()).toBe(status);return reply}

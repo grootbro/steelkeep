@@ -8,6 +8,12 @@ The [design specification](../DESIGN.md) describes the workspace and recovery
 flows. See the [capability ledger](capabilities.md) for current behavior and
 remaining work.
 
+## Editing and scheduling plans
+
+For database and Drive plans, fetch the plan with `GET /api/v1/plans` or MCP `list_plans`. Pass its opaque `revision` to `PATCH /api/v1/plans/:id` or `update_plan` along with the desired settings. The server compares the editable fields under a row lock. A conflict returns `PLAN_CHANGED` (HTTP 409). Reload and reconcile the changes before saving again. This is a required input for existing API clients. A moving next run or a retention policy change does not invalidate the settings revision.
+
+After downtime, the oldest unprocessed slot anchors one missed record. Both schedulers also consider the newest slot due within the last 60 seconds, including the boundary. At most one new backup per plan starts on that pass. The schedulers leave older work skipped.
+
 ## Installation health and recovery evidence
 
 `GET /api/v1/health` is the web process liveness probe. `GET /api/v1/ready`

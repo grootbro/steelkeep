@@ -15,6 +15,7 @@ const types={database:['Databases',Database],drive:['Google Drive',Cloud],folder
 const format=(p:Point)=>p.kind==='image'?'Disk image':p.kind==='folder'?'Server folder':engineName(p.engine)
 const archived=(p:Point)=>p.kind==='image'||p.kind==='folder'
 const utc=(v:string)=>new Date(v).toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'UTC'})
+const shortUTC=(v:string)=>new Date(v).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})
 
 export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onJob:(id:string)=>void;onChanged:()=>void}){
  const [batch,setBatch]=useState<Point[]|null>(null)
@@ -29,14 +30,15 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
  const path='/recovery/catalog?'+params.toString()
  const list=useQuery({queryKey:['recovery-catalog',actor,path],queryFn:()=>api<RecoveryCatalog>(path),retry:false})
  const data=list.data,eligible=data?.rows.filter(p=>!archived(p))??[]
+ const excluded=(data?.rows.length??0)-eligible.length
  function reset(){setOffset(0);setSource(null);setText('');setSearch('');setDay('');setKind('')}
  return <>
   <RecoveryHolds onSelectJob={onJob}/>
   <section className="panel rc-panel" aria-label="Recovery points">
-   <div className="panel-heading"><div><h2>Recovery points</h2><p>Select a copy to check its details and choose where to recover it.</p></div>
+   <div className="panel-heading"><div><h2>Recovery points</h2><p>Select a copy to review its checks and choose a destination.</p></div>
     <div className="actions rc-tools">
      {data&&<span className="rc-count" aria-live="polite">{data.total} {data.total===1?'copy':'copies'}</span>}
-     {eligible.length>1&&<button type="button" className="secondary small" disabled={list.isFetching||!!list.error||text.trim()!==search} onClick={()=>setBatch(eligible)}>Check page</button>}
+     {eligible.length>0&&<button type="button" className="secondary small" disabled={list.isFetching||!!list.error||text.trim()!==search} onClick={()=>setBatch(eligible)}>Check {eligible.length} {eligible.length===1?'snapshot':'snapshots'}</button>}
     </div>
    </div>
    <div className="rc-filters">
@@ -52,14 +54,22 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
     !data?<p className="panel-empty" role="status">Loading recovery points…</p>:!data.rows.length?
      <Empty icon={<History size={22}/>} heading={kind||text||day||offset||source?'No matching copies':'No recovery points yet'} action={kind||text||day||offset||source?<button className="secondary" onClick={reset}>Show all copies</button>:undefined}>Retained snapshots and completed server archives appear here.</Empty>:
      <>
-      <div className="rc-grid rc-head" aria-hidden="true"><span>Source</span><span>Saved · UTC</span><span>Storage</span><span>Size</span><span>Storage state</span><span/></div>
+      {excluded>0&&<p className="rc-scope"><HardDrive size={14} aria-hidden="true"/>{excluded} server {excluded===1?'archive requires':'archives require'} offline verification. {eligible.length?'Excluded from this check.':'Open an archive for instructions.'}</p>}
+      <div className="rc-grid rc-head" aria-hidden="true"><span>Source</span><span>Saved · UTC</span><span>Storage</span><span>Size</span><span>Availability</span><span>Verified restore</span><span/></div>
       {data.rows.map(point=>{
        const Icon=types[point.kind][1]
+       const checked=point.checkedAt&&point.checkedAt>point.createdAt?point.checkedAt:null
        return <button key={point.kind+point.id} className="rc-grid rc-row" onClick={()=>setSelected(point)}>
-        <span className="rc-name"><span className={'rc-icon rc-'+point.kind}><Icon size={17}/></span><span><strong>{point.name}</strong><small>{format(point)}</small></span></span>
+        <span className="rc-name"><span className={'rc-icon rc-'+point.kind}><Icon size={17}/></span><span><strong>{point.name}</strong><small>{format(point)}<span className="rc-inline-storage"> · {point.storage}</span></small></span></span>
         <time dateTime={point.createdAt}>{utc(point.createdAt)}</time><span className="rc-storage">{point.storage}</span>
         <span className="rc-size">{bytes(point.size)}</span>
-        <span className="rc-status">{archived(point)?<span className="rc-published">Published</span>:<Badge status={point.availability??'unknown'}/>}</span>
+        <span className="rc-status">{archived(point)?<span className="rc-published">Published</span>:<>
+         <Badge status={point.availability??'unknown'}/>
+         <small>{checked?<time dateTime={checked} title={utc(checked)+' UTC'}>Checked {shortUTC(checked)}</time>:'No separate check'}</small>
+        </>}</span>
+        <span className="rc-proof">{archived(point)?'Offline check':point.verifiedRestoreAt?
+         <><span><Check size={13} aria-hidden="true"/>Verified restore</span><time dateTime={point.verifiedRestoreAt} title={utc(point.verifiedRestoreAt)+' UTC'}>{shortUTC(point.verifiedRestoreAt)}</time></>:
+         'No verified restore'}</span>
         <ChevronRight size={16}/>
        </button>
       })}
@@ -107,14 +117,14 @@ function CheckPage({points,onChanged,close}:{points:Point[];onChanged:()=>void;c
  function dismiss(){stopped.current=true;close()}
  return <Modal title="Check storage on this page" onClose={dismiss}>
    <div className="rc-details">
-    <p>Check metadata for {points.length} database and Drive snapshots, one at a time. Server archives are excluded. This does not download or restore the data.</p>
+    <p>Check the storage metadata for {points.length} {points.length===1?'snapshot':'snapshots'} without downloading or restoring data. Server archives are excluded.</p>
     <ul className="rc-checks">{points.map((p,i)=><li key={p.id}>
       <span>{p.name}<small>{utc(p.createdAt)} UTC · {p.storage}</small></span>
       <Badge status={results[i]??(started&&!stopped.current&&i===results.length?'checking':'pending')}/>
     </li>)}</ul>
     {started&&<p role="status">{results.length} of {points.length} checked · {results.filter(r=>r==='present').length} present{stopped.current&&!complete?' · Stopped':''}</p>}
     <div className="actions">
-      {!started&&<button className="primary" onClick={()=>void check()}>Check {points.length} snapshots</button>}
+      {!started&&<button className="primary" onClick={()=>void check()}>Start check</button>}
       <button className="secondary" onClick={dismiss}>{started&&!complete&&!stopped.current?'Stop after current check':'Close'}</button>
     </div>
    </div>
@@ -144,6 +154,7 @@ function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory,on
     <section className="rc-evidence" aria-label="Recovery evidence">
      <div><span>Backup</span><button className="rc-history" onClick={()=>onJob(a.run_id)}>View backup job<ChevronRight size={14}/></button></div>
      <div><span>Last restore</span>{last?<Badge status={last.status}/>:<span>Never attempted</span>}</div>
+     {p.verifiedRestoreAt&&<div><span>Last verified restore</span><time dateTime={p.verifiedRestoreAt}>{utc(p.verifiedRestoreAt)} UTC</time></div>}
      {last&&<div><span>Data validation</span><Badge status={evidence.validation}/></div>}
      {evidence.confirmed&&<p className="rc-confirmed">Restore completed with matching SHA-256 and validated data.</p>}
      {last&&!evidence.confirmed&&<p>Recovery is unconfirmed. Review the job and its destination before proceeding.</p>}

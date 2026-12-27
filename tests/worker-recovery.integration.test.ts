@@ -81,6 +81,16 @@ test('a confirmed pre-write failure releases only its own hold and protects dama
   expect(await connection.transaction().execute(trx=>finishUnwrittenRestore(trx,next,token,epoch,new AppError('DISK_SPACE','Insufficient scratch.'),signal))).toBe(true)
   expect(await connection.selectFrom('artifacts').select(['retention_locked','availability']).where('id','=',other).executeTakeFirst()).toEqual({retention_locked:false,availability:'present'})
   expect(await connection.selectFrom('target_blocks').select('run_id').execute()).toEqual([])
+  const denied=new AppError('GOOGLE_DRIVE_ACCESS_DENIED','Access denied.',403)
+  for(const phase of ['downloading','restoring']){
+   const job=randomUUID()
+   await sql`INSERT INTO runs (id,target_id,artifact_id,status,phase,attempt,execution_token) VALUES
+    (${job}::uuid,${targetId}::uuid,${other}::uuid,'running',${phase},1,${token}::uuid)`.execute(connection)
+   await sql`INSERT INTO target_blocks (target_id,run_id) VALUES (${targetId}::uuid,${job}::uuid)`.execute(connection)
+   const released=await connection.transaction().execute(trx=>finishUnwrittenRestore(trx,job,token,epoch,denied,signal))
+   expect(released).toBe(phase==='downloading')
+   expect(await connection.selectFrom('target_blocks').select('run_id').execute()).toEqual(released?[]:[{run_id:job}])
+  }
  })
 })
 

@@ -1,3 +1,4 @@
+import {operations,operationsQuery} from './operations'
 import {googleDriveRoutes} from './google-drive/routes'
 import {ServerFiles,workerRequest} from './server-files'
 import { Elysia, t } from 'elysia'
@@ -71,6 +72,7 @@ export function createApp(services:Services){
   set.status=error instanceof AppError?error.status:500;return {error:safeFailure(error)}
  })
  .use(googleDriveRoutes(services,authenticate))
+ .get('/api/v1/server-files/jobs/:id',async({request,params})=>files.job(await authenticate(request),params.id),{params,detail:{operationId:'getServerFileJob'}})
  .get('/api/v1/server-files',async({request})=>files.list(await authenticate(request)),{detail:{operationId:'listServerFiles'}})
  .post('/api/v1/server-files/workers',async({request,body})=>files.enroll(await authenticate(request),body.name),{
   body:t.Object({name:fileName}),detail:{operationId:'enrollFileWorker',description:'Installation owner only. Save the returned credential once on the worker.'}})
@@ -79,7 +81,7 @@ export function createApp(services:Services){
  .post('/api/v1/server-files/plans',async({request,body})=>files.create(await authenticate(request),body),{
   body:t.Object({...fileSchedule,name:fileName,workerId:t.String({format:'uuid'}),root:t.String(),storageId:t.String({format:'uuid'})}),detail:{operationId:'createFilePlan'}})
  .post('/api/v1/server-files/plans/:id/schedule',async({request,params,body})=>files.update(await authenticate(request),params.id,body),{
-  params,body:t.Object({...fileSchedule,enabled:t.Boolean()}),detail:{operationId:'updateFileSchedule'}})
+  params,body:t.Object({...fileSchedule,enabled:t.Boolean(),expected:t.Optional(t.Object({...fileSchedule,enabled:t.Boolean()}))}),detail:{operationId:'updateFileSchedule'}})
  .post('/api/v1/server-files/plans/:id/run',async({request,params,body})=>files.run(await authenticate(request),params.id,body.idempotencyKey),{
   params,body:t.Object({idempotencyKey:t.String({format:'uuid'})}),detail:{operationId:'runFileBackup'}})
  .use(openapi({provider:null,documentation:{info:{title:'Steelkeep API',version:'0.1.0',description:'Authenticated asynchronous backup and recovery. Read, configure, backup:run, restore:run, jobs:cancel, agents:manage, backup:delete and backup:download scopes are enforced.'},components:{securitySchemes:{installationToken:{type:'http',scheme:'bearer'},browserSession:{type:'apiKey',in:'cookie',name:'steelkeep_session'}}},security:[{installationToken:[]},{browserSession:[]}]}}))
@@ -109,6 +111,7 @@ export function createApp(services:Services){
  .post('/api/v1/session/logout',async({request,cookie,set})=>{await ownerAuth.logout(request);cookie.steelkeep_session.set({...sessionCookie(''),maxAge:0});set.status=204},{detail:{operationId:'deleteSession',description:'Revoke this browser session and expire its cookie; agent bearer revocation is separate.'}})
  .get('/api/v1/me',async({request})=>{const principal=await authenticate(request);return {actor:principal.actor,scopes:[...principal.scopes]}},{response:{200:t.Object({actor:t.String(),scopes:t.Array(t.String())}),...errors},beforeHandle:guard('read'),detail:{operationId:'getCurrentPrincipal'}})
  .get('/api/v1/capabilities',()=>capabilities,{response:{200:t.Object({engines:t.Array(t.String()),profiles:t.Array(t.Record(t.String(),t.Unknown())),operations:t.Array(t.String()),restore:t.Object({target:t.String(),reviewExpiresSeconds:t.Number()}),schedules:t.Object({missed:t.String(),overlap:t.String(),timezone:t.String(),upcomingCount:t.Number()}),support:t.String()}),...errors},beforeHandle:guard('read'),detail:{operationId:'getCapabilities'}})
+ .get('/api/v1/operations',({query})=>operations(services.db,query),{query:operationsQuery,beforeHandle:guard('read'),detail:{operationId:'listOperations'}})
  .get('/api/v1/overview',()=>services.overview(),{response:{200:overviewResponse,...errors},beforeHandle:guard('read'),detail:{operationId:'overview'}})
  .get('/api/v1/history/connections',({query})=>services.connectionHistory.browse(query),{query:connectionHistoryQuery,response:{200:connectionHistoryResponse,...errors},beforeHandle:guard('read'),detail:{operationId:'browseConnectionHistory',description:'Filter and order connections with stable filter-bound keyset pages; total counts all matching records before the cursor. Existing listConnections remains unchanged.'}})
  .get('/api/v1/connections/:id/summary',({params})=>services.connectionHistory.summary(params.id),{params,response:{200:connectionSummaryResponse,...errors},beforeHandle:guard('read'),detail:{operationId:'getConnectionSummary',description:'All recorded metadata references: plans, job statuses, snapshots and conservative resource holds. Retained bytes include missing/unknown objects and pending cleanup; physical S3 capacity and usage are not measured.'}})

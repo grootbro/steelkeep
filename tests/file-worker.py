@@ -144,6 +144,11 @@ with tempfile.TemporaryDirectory() as tmp:
     (source / 'PG_VERSION').write_text('17')
     refuses(check_source)
     (source / 'PG_VERSION').unlink()
+    for name in ('Master.MDF', 'aria_log_control'):
+        marker = source / 'docs' / name
+        marker.write_bytes(b'live')
+        refuses(check_source)
+        marker.unlink()
     (source / 'hard').hardlink_to(file)
     refuses(check_source)
     (source / 'hard').unlink()
@@ -237,4 +242,20 @@ with tempfile.TemporaryDirectory() as tmp:
     refuses(lambda: parts(ShortReader(stream), lose_once, 8))
     refuses(lambda: parts(ShortReader(b''), lose_once))
     assert ('complete',) not in attempts
+
+    def receipt_after_loss(action, body, headers=None):
+        if action == 'part':
+            return {'ok': True}
+        assert action == 'complete'
+        attempts.append(body)
+        if len(attempts) == 1:
+            assert 'statusOnly' not in body
+            raise TimeoutError()
+        assert body == {**attempts[0], 'statusOnly': True}
+        return {'ok': len(attempts) == 3, 'pending': len(attempts) == 2}
+
+    attempts.clear()
+    with patch.object(worker.time, 'sleep'):
+        assert parts(ShortReader(stream), receipt_after_loss) == result
+    assert len(attempts) == 3
     print('Synthetic Restic round trip and file worker safety checks passed.')

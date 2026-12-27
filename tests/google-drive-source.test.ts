@@ -15,7 +15,8 @@ class FakeDrive {
  writes=0
  serial=0
  afterRead?:()=>void
- constructor(){this.folder(sourceId,undefined,'Sensitive source folder');this.folder(targetId,undefined,'Recovery destination')}
+ constructor(){this.folder(sourceId,undefined,'Sensitive source folder');this.folder(targetId,'synthetic_drive_root','Recovery destination')}
+ async myDriveRootId(){return 'synthetic_drive_root'}
  folder(id:string,parentId?:string,name='duplicate'){this.files.set(id,{id,name,mimeType:folderMime,parents:parentId?[parentId]:[],version:'1',trashed:false,capabilities:{canAddChildren:true}})}
  file(id:string,parentId:string,name:string,bytes:Uint8Array,mimeType='application/octet-stream'){
   this.bytes.set(id,bytes);this.files.set(id,{id,name,mimeType,parents:[parentId],version:'1',trashed:false,size:String(bytes.length),sha256Checksum:sha(bytes),modifiedTime:'2026-11-20T12:00:00.000Z',capabilities:{canDownload:true}})
@@ -106,6 +107,21 @@ test('Drive archive corruption and a wrong recovery key fail before the first ta
  await expect(target.restore(archive,dir,new AbortController().signal,manifest)).rejects.toThrow('authentication failed');expect(drive.writes).toBe(0)
  await writeFile(archive,original);await writeFile(keyFile,randomBytes(32))
  await expect(inspectDriveArchive(archive,dir,new AbortController().signal)).rejects.toThrow('authentication failed');expect(drive.writes).toBe(0)
+}))
+
+test('Drive rejects nested targets during review and after a move before the first write',async()=>fixture(async({dir,drive,source,target,archive})=>{
+ drive.file('synthetic_entry',sourceId,'example.txt',Buffer.from('retained'))
+ const {manifest}=await source.backup(archive,dir,new AbortController().signal,phase)
+ await target.restrictedRestoreRole(manifest)
+ drive.folder('synthetic_parent',sourceId)
+ drive.folder(targetId,'synthetic_parent')
+ await expect(target.restrictedRestoreRole(manifest)).rejects.toMatchObject({code:'SOURCE_TARGET_CONFLICT'})
+ await expect(target.restore(archive,dir,new AbortController().signal,manifest)).rejects.toMatchObject({code:'SOURCE_TARGET_CONFLICT'})
+ drive.folder('synthetic_parent',targetId)
+ await expect(target.restrictedRestoreRole(manifest)).rejects.toMatchObject({code:'GOOGLE_DRIVE_TREE_UNCERTAIN'})
+ drive.folder(targetId)
+ await expect(target.restrictedRestoreRole(manifest)).rejects.toMatchObject({code:'GOOGLE_DRIVE_TREE_UNCERTAIN'})
+ expect(drive.writes).toBe(0)
 }))
 
 test('Drive restore refuses the original source and nonempty target without modifying either',async()=>fixture(async({dir,drive,source,target,archive})=>{
