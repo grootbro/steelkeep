@@ -27,7 +27,7 @@ export const recoveryCatalogResponse=t.Object({
  total:t.Integer(),offset:t.Integer(),rows:t.Array(t.Object({
   kind,id:t.String(),sourceId:t.String(),name:t.String(),storage:t.String(),engine:t.String(),
   createdAt:t.String(),size:t.Integer(),sha256:t.String(),availability:nullable,checkedAt:nullable,
-  fileId:nullable,manifestSha256:nullable,partCount:t.Integer(),verifiedRestoreAt:nullable
+  fileId:nullable,manifestSha256:nullable,partCount:t.Integer(),verifiedRestoreAt:nullable,automatedCheckAt:nullable
  }),{maxItems:pageSize})
 })
 export type RecoveryCatalog=typeof recoveryCatalogResponse.static
@@ -75,6 +75,10 @@ export async function recoveryCatalog(db:Kysely<Schema>,query:z.infer<typeof rec
     SELECT to_char(max(r.finished_at) AT TIME ZONE 'UTC',${utc}) FROM runs r
     WHERE r.artifact_id=visible.id AND r.source_id=visible.source_id AND ${verifiedRestore}
    ) END AS "verifiedRestoreAt",
+   CASE WHEN kind='database' AND engine='postgres' THEN (
+    SELECT to_char(max(c.finished_at) AT TIME ZONE 'UTC',${utc}) FROM restore_checks c
+    WHERE c.artifact_id=visible.id AND c.status='succeeded'
+   ) END AS "automatedCheckAt",
    to_char(created_at AT TIME ZONE 'UTC',${utc}) AS "createdAt",size,sha256,availability,
    to_char(checked_at AT TIME ZONE 'UTC',${utc}) AS "checkedAt",
    file_id AS "fileId",manifest_sha256 AS "manifestSha256",part_count AS "partCount"

@@ -64,10 +64,10 @@ test('REST and MCP list retained snapshots and published file archives on the sa
    expect(all.rows[0]).toMatchObject({kind:'drive',engine:'google_drive',sourceId:drive,name:'Photos'})
    expect(all.rows[2]).toEqual({kind:'image',engine:'disk-image',id:disk,sourceId:image,name:'Disk set',storage:'Offsite',
     createdAt:'2024-02-29T14:00:00.000000Z',size:4294967296,sha256:'1'.repeat(64),availability:null,checkedAt:null,
-    fileId:'image-file',manifestSha256:'2'.repeat(64),partCount:32,verifiedRestoreAt:null})
+    fileId:'image-file',manifestSha256:'2'.repeat(64),partCount:32,verifiedRestoreAt:null,automatedCheckAt:null})
    expect(all.rows[3]).toEqual({kind:'database',engine:'postgres',id:database,sourceId:source,name:'Customers 100%',storage:'Offsite',
     createdAt:'2024-02-29T00:00:00.000000Z',size:13,sha256:'a'.repeat(64),availability:'missing',checkedAt:'2024-03-01T10:00:00.000000Z',
-    fileId:null,manifestSha256:null,partCount:0,verifiedRestoreAt:null})
+    fileId:null,manifestSha256:null,partCount:0,verifiedRestoreAt:null,automatedCheckAt:null})
    expect(all.rows[4]).toMatchObject({kind:'folder',engine:'restic-tar',partCount:0,manifestSha256:null})
    expect(await (await get()).json()).toEqual(all)
    expect((await recoveryCatalog(db,{day:'2024-02-29'})).rows).toEqual(all.rows.slice(1,4))

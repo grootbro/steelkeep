@@ -1,4 +1,5 @@
 import {operations,operationsQuery} from './operations'
+import {listChecks,saveCheck,requestCheck} from './restore-checks'
 import {googleDriveRoutes} from './google-drive/routes'
 import {ServerFiles,workerRequest} from './server-files'
 import { Elysia, t } from 'elysia'
@@ -33,7 +34,7 @@ const workerProbeResponse=t.Object({probe:t.Nullable(t.Object({
  requestedAt:t.String(),expiresAt:t.String(),startedAt:t.Nullable(t.String()),finishedAt:t.Nullable(t.String()),errorCode:t.Nullable(t.String())
 }))})
 const errors={400:errorResponse,401:errorResponse,403:errorResponse,404:errorResponse,409:errorResponse,422:errorResponse,429:errorResponse,405:errorResponse,416:errorResponse,500:errorResponse,503:errorResponse,504:errorResponse}
-export const capabilities={engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles.map(profile=>({...profile})),operations:['list','configure','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_worker_probe','request_worker_probe','server_files','get_recovery_evidence','get_schedule_health','list_recovery_points','server_discovery','google_drive','google_drive_recovery'],restore:{target:'precreated-empty',reviewExpiresSeconds:600},schedules:{missed:'skip',overlap:'skip',timezone:'IANA',upcomingCount:3},support:'Engine-specific schema/version limits apply. Native tools, helper and mounts must be provisioned; consult the documented compatibility matrix.'}
+export const capabilities={engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles.map(profile=>({...profile})),operations:['list','configure','restore_checks','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_worker_probe','request_worker_probe','server_files','get_recovery_evidence','get_schedule_health','list_recovery_points','server_discovery','google_drive','google_drive_recovery'],restore:{target:'precreated-empty',reviewExpiresSeconds:600},schedules:{missed:'skip',overlap:'skip',timezone:'IANA',upcomingCount:3},support:'Engine-specific schema/version limits apply. Native tools, helper and mounts must be provisioned; consult the documented compatibility matrix.'}
 export function createApp(services:Services){
  validateScopedTokens()
  const ready=metadataReadiness(services.db)
@@ -72,6 +73,22 @@ export function createApp(services:Services){
   set.status=error instanceof AppError?error.status:500;return {error:safeFailure(error)}
  })
  .use(googleDriveRoutes(services,authenticate))
+ .get('/api/v1/restore-checks',()=>listChecks(services.db),{
+  beforeHandle:guard('read'),detail:{operationId:'listRestoreChecks',description:'PostgreSQL restore schedules, runner heartbeat and recent isolated checks.'}})
+ .patch('/api/v1/restore-checks/:id',async({request,params,body})=>{
+  const principal=await authenticate(request)
+  authorize(principal,'configure')
+  authorize(principal,'restore:run')
+  return saveCheck(services.db,principal.actor,params.id,body)
+ },{params,body:t.Object({revision:t.Integer({minimum:0,maximum:2147483646}),enabled:t.Boolean(),
+  frequency:t.UnionEnum(['daily','weekly']),weekday:t.Integer({minimum:0,maximum:6}),hour:t.Integer({minimum:0,maximum:23})},{additionalProperties:false}),
+  detail:{operationId:'updateRestoreCheck',description:'Configure an isolated PostgreSQL restore check for a backup plan. Times in UTC. Sunday is 0. Requires configure and restore:run.'}})
+ .post('/api/v1/restore-checks/:id/run',async({request,params,body})=>{
+  const principal=await authenticate(request)
+  authorize(principal,'restore:run')
+  return requestCheck(services.db,principal.actor,params.id,body.idempotencyKey)
+ },{params,body:t.Object({idempotencyKey:t.String({format:'uuid'})},{additionalProperties:false}),
+  detail:{operationId:'runRestoreCheck',description:'Queue one isolated PostgreSQL restore check. Reuse the request UUID on retry.'}})
  .get('/api/v1/server-files/jobs/:id',async({request,params})=>files.job(await authenticate(request),params.id),{params,detail:{operationId:'getServerFileJob'}})
  .get('/api/v1/server-files',async({request})=>files.list(await authenticate(request)),{detail:{operationId:'listServerFiles'}})
  .post('/api/v1/server-files/workers',async({request,body})=>files.enroll(await authenticate(request),body.name),{

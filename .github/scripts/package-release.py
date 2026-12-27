@@ -30,7 +30,9 @@ assert all(case['uncaughtErrors'] == 0 for case in proof['cases'])
 assert any(check in proof['checks'] for check in ['explicit-oauth-start-to-synthetic-google-boundary', 'explicit-combined-account-oauth-to-synthetic-google-boundary'])
 assert Path('dist/server/server.js').is_file() and Path('dist/client').is_dir()
 
-inputs = ['server', 'shared', 'package.json', 'bun.lock', 'scripts/setup-owner.ts', 'THIRD-PARTY-NOTICES.md', 'LICENSE']
+inputs = ['server', 'shared', 'package.json', 'bun.lock', 'scripts/setup-owner.ts',
+          'scripts/steelkeep-owner-password', 'scripts/steelkeep-restore-checks.py',
+          'scripts/postgres-sandbox.py', 'THIRD-PARTY-NOTICES.md', 'LICENSE']
 qualification = os.environ.get('STEELKEEP_QUALIFIED_UI_RUN_FILE')
 if qualification:
     run = json.loads(Path(qualification).read_text())

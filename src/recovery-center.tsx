@@ -5,6 +5,7 @@ import type {RecoveryCatalog} from '../server/recovery-catalog'
 import {engineName} from '../shared/engines'
 import {api,type Artifact,type ArtifactCheck} from './state'
 import {RecoveryHolds} from './recovery-holds'
+import {RestoreChecks} from './restore-checks'
 import {Badge,bytes,date,Empty,Modal} from './ui'
 import {restoreEvidence} from './restore-evidence'
 import {Link} from '@tanstack/react-router'
@@ -17,7 +18,7 @@ const archived=(p:Point)=>p.kind==='image'||p.kind==='folder'
 const utc=(v:string)=>new Date(v).toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'UTC'})
 const shortUTC=(v:string)=>new Date(v).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})
 
-export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onJob:(id:string)=>void;onChanged:()=>void}){
+export function RecoveryCenter({actor,canRestore,canConfigure,onRestore,onJob,onChanged}:{actor:string;canRestore:boolean;canConfigure:boolean;onRestore:(a:Artifact)=>void;onJob:(id:string)=>void;onChanged:()=>void}){
  const [batch,setBatch]=useState<Point[]|null>(null)
  const [kind,setKind]=useState(''),[day,setDay]=useState(''),[text,setText]=useState(''),[search,setSearch]=useState('')
  const [source,setSource]=useState<Point|null>(null),[offset,setOffset]=useState(0),[selected,setSelected]=useState<Point|null>(null)
@@ -34,6 +35,7 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
  function reset(){setOffset(0);setSource(null);setText('');setSearch('');setDay('');setKind('')}
  return <>
   <RecoveryHolds onSelectJob={onJob}/>
+  <RestoreChecks actor={actor} canRun={canRestore} canEdit={canRestore&&canConfigure}/>
   <section className="panel rc-panel" aria-label="Recovery points">
    <div className="panel-heading"><div><h2>Recovery points</h2><p>Select a copy to review its checks and choose a destination.</p></div>
     <div className="actions rc-tools">
@@ -55,7 +57,7 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
      <Empty icon={<History size={22}/>} heading={kind||text||day||offset||source?'No matching copies':'No recovery points yet'} action={kind||text||day||offset||source?<button className="secondary" onClick={reset}>Show all copies</button>:undefined}>Retained snapshots and completed server archives appear here.</Empty>:
      <>
       {excluded>0&&<p className="rc-scope"><HardDrive size={14} aria-hidden="true"/>{excluded} server {excluded===1?'archive requires':'archives require'} offline verification. {eligible.length?'Excluded from this check.':'Open an archive for instructions.'}</p>}
-      <div className="rc-grid rc-head" aria-hidden="true"><span>Source</span><span>Saved · UTC</span><span>Storage</span><span>Size</span><span>Availability</span><span>Verified restore</span><span/></div>
+      <div className="rc-grid rc-head" aria-hidden="true"><span>Source</span><span>Saved · UTC</span><span>Storage</span><span>Size</span><span>Availability</span><span>Restore evidence</span><span/></div>
       {data.rows.map(point=>{
        const Icon=types[point.kind][1]
        const checked=point.checkedAt&&point.checkedAt>point.createdAt?point.checkedAt:null
@@ -67,9 +69,11 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
          <Badge status={point.availability??'unknown'}/>
          <small>{checked?<time dateTime={checked} title={utc(checked)+' UTC'}>Checked {shortUTC(checked)}</time>:'No separate check'}</small>
         </>}</span>
-        <span className="rc-proof">{archived(point)?'Offline check':point.verifiedRestoreAt?
-         <><span><Check size={13} aria-hidden="true"/>Verified restore</span><time dateTime={point.verifiedRestoreAt} title={utc(point.verifiedRestoreAt)+' UTC'}>{shortUTC(point.verifiedRestoreAt)}</time></>:
-         'No verified restore'}</span>
+        <span className="rc-proof">{archived(point)?'Offline check':<>
+         {point.verifiedRestoreAt&&<><span><Check size={13} aria-hidden="true"/>Verified restore</span><time dateTime={point.verifiedRestoreAt} title={utc(point.verifiedRestoreAt)+' UTC'}>{shortUTC(point.verifiedRestoreAt)}</time></>}
+         {point.automatedCheckAt&&<><span><Check size={13} aria-hidden="true"/>Isolated check</span><time dateTime={point.automatedCheckAt} title={utc(point.automatedCheckAt)+' UTC'}>{shortUTC(point.automatedCheckAt)}</time></>}
+         {!point.verifiedRestoreAt&&!point.automatedCheckAt&&'No verified restore'}
+        </>}</span>
         <ChevronRight size={16}/>
        </button>
       })}
@@ -84,7 +88,7 @@ export function RecoveryCenter({actor,canRestore,onRestore,onJob,onChanged}:{act
   </section>
   {batch&&<CheckPage points={batch} onChanged={onChanged} close={()=>setBatch(null)}/>}
   {selected&&<Modal title={archived(selected)?'Recover on another server':'Review recovery point'} onClose={()=>setSelected(null)}>
-    <PointDetails point={selected} actor={actor} canRestore={canRestore} onChanged={onChanged} onJob={id=>{setSelected(null);onJob(id)}} onRestore={a=>{setSelected(null);onRestore(a)}} onHistory={()=>{reset();setSource(selected);setSelected(null)}}/>
+    <PointDetails point={data?.rows.find(row=>row.id===selected.id&&row.kind===selected.kind)??selected} actor={actor} canRestore={canRestore} onChanged={onChanged} onJob={id=>{setSelected(null);onJob(id)}} onRestore={a=>{setSelected(null);onRestore(a)}} onHistory={()=>{reset();setSource(selected);setSelected(null)}}/>
   </Modal>}
  </>
 }
@@ -153,7 +157,8 @@ function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory,on
     <p>Recorded availability · <strong>{a.availability}</strong>{a.checked_at?' · '+date(a.checked_at):' · No check recorded'}</p>
     <section className="rc-evidence" aria-label="Recovery evidence">
      <div><span>Backup</span><button className="rc-history" onClick={()=>onJob(a.run_id)}>View backup job<ChevronRight size={14}/></button></div>
-     <div><span>Last restore</span>{last?<Badge status={last.status}/>:<span>Never attempted</span>}</div>
+     {p.automatedCheckAt&&<div><span>Isolated check passed</span><time dateTime={p.automatedCheckAt}>{utc(p.automatedCheckAt)} UTC</time></div>}
+     <div><span>Last restore to a destination</span>{last?<Badge status={last.status}/>:<span>Never attempted</span>}</div>
      {p.verifiedRestoreAt&&<div><span>Last verified restore</span><time dateTime={p.verifiedRestoreAt}>{utc(p.verifiedRestoreAt)} UTC</time></div>}
      {last&&<div><span>Data validation</span><Badge status={evidence.validation}/></div>}
      {evidence.confirmed&&<p className="rc-confirmed">Restore completed with matching SHA-256 and validated data.</p>}

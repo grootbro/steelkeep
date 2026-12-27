@@ -15,6 +15,7 @@ import {recoveryCatalog,recoveryCatalogInput} from './recovery-catalog'
 import {scheduleHealth} from './schedule-health'
 import {dashboardRecovery} from './dashboard-recovery'
 import {dashboardRecoveryPageSize} from '../shared/dashboard-recovery'
+import {listChecks,saveCheck,requestCheck} from './restore-checks'
 
 export function mcpHandler(services:Services,principal:Principal){
  const history=new HistoryServices(services.db),planHistory=new PlanHistoryServices(services.db)
@@ -55,6 +56,17 @@ export function mcpHandler(services:Services,principal:Principal){
   const nativeObservation=wrapped(z.object({operationId:id,kind:z.enum(['backup','restore']),status:z.string(),terminal:z.boolean()}))
   const read={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}
   const command={readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true}
+  server.registerTool('list_restore_checks',{description:'Read PostgreSQL check schedules, runner availability and results for specific snapshots.',inputSchema:z.strictObject({}),annotations:read},
+   async()=>call('read',()=>listChecks(services.db)))
+  server.registerTool('update_restore_check',{description:'Schedule or pause isolated PostgreSQL checks. Use the plan revision from list_restore_checks. UTC, Sunday=0. Requires configure and restore:run.',
+   inputSchema:z.strictObject({planId:z.uuid(),revision:z.number().int().min(0).max(2147483646),enabled:z.boolean(),frequency:z.enum(['daily','weekly']),weekday:z.number().int().min(0).max(6),hour:z.number().int().min(0).max(23)}),annotations:command},
+   async({planId,...settings})=>call('configure',()=>{
+    authorize(principal,'restore:run')
+    return saveCheck(services.db,principal.actor,planId,settings)
+   }))
+  server.registerTool('run_restore_check',{description:'Queue an isolated restore of a PostgreSQL backup. Reuse the UUID on retry. Read list_restore_checks for completion.',
+   inputSchema:z.strictObject({planId:z.uuid(),idempotencyKey:z.uuid()}),annotations:command},
+   async input=>call('restore:run',()=>requestCheck(services.db,principal.actor,input.planId,input.idempotencyKey)))
   const files=new ServerFiles(services.db)
   server.registerTool('get_server_file_job',{description:'Read one server file job by ID, including jobs outside the recent window.',inputSchema:z.strictObject({id:z.uuid()}),annotations:read},
    async({id})=>call('read',()=>files.job(principal,id)))
@@ -68,7 +80,7 @@ export function mcpHandler(services:Services,principal:Principal){
    async input=>call('backup:run',()=>files.run(principal,input.id,input.idempotencyKey)))
   const googleAccount=z.object({id,purpose:z.enum(['account','source','storage','restore','recovery']),scopes:z.array(z.string()),revision:z.number().int().min(1),status:z.enum(['active','reconnect_required']),createdAt:z.iso.datetime(),claimedAt:timestamp,revokedAt:timestamp})
   server.registerTool('list_google_drive_accounts',{outputSchema:wrapped(z.array(googleAccount)),description:'List safe connected Google Drive authorizations that configure-scoped clients may reuse for folder/source/storage profiles. Owner performs Google consent separately. No OAuth tokens, owner identity or recovery keys are returned.',inputSchema:z.object({}),annotations:read},async()=>call('configure',()=>services.googleDriveAccounts(principal)))
-  server.registerTool('get_capabilities',{outputSchema:outputs.get_capabilities,description:'Read implemented operations and token permissions. Support remains subject to runtime acceptance.',inputSchema:z.object({}),annotations:read},async()=>call('read',()=>({engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles,operations:['list','configure','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_worker_probe','request_worker_probe','server_files','get_recovery_evidence','get_schedule_health','list_recovery_points','server_discovery','google_drive','google_drive_recovery'],scopes:principal.scopes,restoreTarget:'precreated-empty',verification:'Backup creation, integrity and restore validation are separate results.'})))
+  server.registerTool('get_capabilities',{outputSchema:outputs.get_capabilities,description:'Read implemented operations and token permissions. Support remains subject to runtime acceptance.',inputSchema:z.object({}),annotations:read},async()=>call('read',()=>({engines:engineProfiles.map(p=>p.kind),profiles:engineProfiles,operations:['list','configure','restore_checks','list_google_drive_accounts','browse_drive_archives','import_drive_archive','run_backup','check_backup_availability','prepare_restore','start_restore','cancel_job','manage_agents','issue_scoped_token','revoke_token','audit','retention_preview','retention_policy','retention_cleanup','retention_lock','browse_history','browse_connections','connection_summary','browse_plans','snapshot_download','manual_snapshot_deletion','snapshot_comments','notification_channels','notification_deliveries','notification_test','notification_retry','get_worker_status','get_worker_probe','request_worker_probe','server_files','get_recovery_evidence','get_schedule_health','list_recovery_points','server_discovery','google_drive','google_drive_recovery'],scopes:principal.scopes,restoreTarget:'precreated-empty',verification:'Backup creation, integrity and restore validation are separate results.'})))
   const publicNotificationConfig=z.record(z.string(),z.union([z.string(),z.number(),z.boolean(),z.array(z.string())])),notificationSecrets=z.record(z.string(),z.string().max(2048)).describe('Write-only credentials. Omit or leave blank to retain saved values. Never log or echo.').meta({'x-sensitive':true})
   const notificationEvents=z.strictObject({success:z.boolean(),failure:z.boolean()}),notificationKind=z.enum(notificationKinds)
   const notificationFields={name:z.string().min(1).max(80),enabled:z.boolean(),events:notificationEvents,config:publicNotificationConfig}
