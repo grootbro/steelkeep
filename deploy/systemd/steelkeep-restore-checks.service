@@ -1,0 +1,16 @@
+[Unit]
+Description=Steelkeep isolated PostgreSQL restore check
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/steelkeep/restore-checks.env
+ExecStart=/usr/bin/python3 -I /opt/steelkeep-checks/steelkeep-restore-checks.py
+TimeoutStartSec=16min
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+Nice=10

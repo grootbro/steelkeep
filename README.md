@@ -104,6 +104,17 @@ docker compose -f compose.selfhost.yaml exec \
 
 Already have an account? Open [Steelkeep on localhost](http://127.0.0.1:4310) or your HTTPS domain and sign in with your email and password.
 
+<details>
+<summary>Forgot the owner password?</summary>
+
+Use an interactive terminal on the Docker host, with the checkout matching the deployed version. The administrator helper asks twice with hidden input. Successful reset signs the owner out of existing browser sessions. The email, agent tokens and backups stay unchanged.
+
+```sh
+python3 -I scripts/steelkeep-owner-password --container "$(docker compose -f compose.selfhost.yaml ps -q web)"
+```
+
+</details>
+
 ## Your first backup and restore
 
 Try this with a small PostgreSQL database and a separate empty target on the same major version.
@@ -117,6 +128,8 @@ Try this with a small PostgreSQL database and a separate empty target on the sam
 [See a PostgreSQL → Drive → PostgreSQL recovery test](docs/google-drive.md#postgresql-recovery-proof) with independent checks of the archive, rows, constraints, indexes and sequences.
 
 ## Recovery Center
+
+**Can you still restore last night's PostgreSQL backup?** Open **PostgreSQL restore checks** to run a check now or schedule it daily or weekly. Steelkeep verifies the entire archive, restores it in a disposable database and compares the restored rows with the backup manifest. [Install the isolated runner and review its limits](docs/restore-checks.md).
 
 Open **Jobs → All operations** for a live view of databases, Drive and server archives. Select **Servers** to track a file upload or open a specific job, including older jobs. The Dashboard chart covers 7, 14 or 30 days. Its disk card shows free space when the data volume probe is configured.
 
