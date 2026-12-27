@@ -269,6 +269,7 @@ acceptance('Google Drive OAuth lifecycle and portable import use real isolated P
    expect(url.origin).toBe('https://www.googleapis.com');expect(init?.method).toBe('GET')
    if(url.pathname==='/drive/v3/about')return Response.json({user:{permissionId:'synthetic-account-'+nonce}})
    if(url.pathname==='/drive/v3/files'){expect(url.searchParams.get('q')).toContain(driveTargetFolder);return Response.json({files:[]})}
+   if(url.pathname==='/drive/v3/files/root')return Response.json({id:'synthetic_parent_'+nonce})
    expect(url.pathname).toBe('/drive/v3/files/'+driveTargetFolder)
    return Response.json({id:driveTargetFolder,name:'Synthetic empty target',mimeType:'application/vnd.google-apps.folder',parents:['synthetic_parent_'+nonce],version:'1',trashed:false,capabilities:{canDownload:true,canAddChildren:true}})
   },{preconnect:actualFetch.preconnect}))

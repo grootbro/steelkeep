@@ -4,7 +4,7 @@ import {sql,type Kysely} from 'kysely'
 import {config} from '../server/config'
 import {connectDb,type Schema} from '../server/db'
 import {allScopes,tokenHash,type Principal} from '../server/auth'
-import {ServerFiles,workerRequest,scheduleFiles,maxFileUpload,maxPartBytes} from '../server/server-files'
+import {ServerFiles,workerRequest,scheduleFiles,maxFileUpload,maxPartBytes,finalizePendingFile} from '../server/server-files'
 import {GoogleDriveClient} from '../server/google-drive/client'
 import {AppError,seal} from '../server/security'
 import {NotificationServices} from '../server/notifications'
@@ -291,6 +291,67 @@ test('file scheduler deduplicates slots, records misses and overlaps, and fences
 }))
 
 const checksum=(value:string|Uint8Array)=>createHash('sha256').update(value).digest('hex')
+
+test('older server jobs and active assignments remain reachable independently of the recent window',()=>fixture(async db=>{
+ const {files,input,poll}=await setup(db)
+ await poll(['uploads','logs'])
+ const plan=await files.create(owner,input),other=await files.create(owner,{...input,root:'logs'})
+ const {id}=await files.run(owner,plan.id,randomUUID())
+ await sql`INSERT INTO file_jobs(id,plan_id,request_key,status,created_at)
+  SELECT gen_random_uuid(),${other.id},i::text,'failed',clock_timestamp()+interval '1 minute' FROM generate_series(1,101) i`.execute(db)
+ const overview=await files.list(reader)
+ expect(overview.jobs).toHaveLength(100)
+ expect(overview.jobs).not.toContainEqual(expect.objectContaining({id}))
+ expect(overview.plans).toContainEqual(expect.objectContaining({id:plan.id,latest:expect.objectContaining({id}),active:expect.objectContaining({id})}))
+ expect(await files.job(reader,id)).toMatchObject({id,planId:plan.id,status:'queued'})
+ await expect(files.job(agent,id)).rejects.toMatchObject({code:'FORBIDDEN'})
+ await expect(files.job(reader,randomUUID())).rejects.toMatchObject({code:'NOT_FOUND'})
+ const expected={...schedule,enabled:true}
+ await files.update(owner,plan.id,{...schedule,enabled:false,expected})
+ await expect(files.update(owner,plan.id,{...expected,expected})).rejects.toMatchObject({code:'SCHEDULE_CHANGED'})
+}))
+
+test('a fresh API process hands verification to the worker and receipt queries never replay publication',()=>fixture(async db=>{
+ const {files,input,request,inspect}=await setup(db)
+ const poll=()=>request('poll',{version:'2',roots:['uploads']})
+ await poll()
+ const plan=await files.create(owner,input)
+ const {id}=await files.run(owner,plan.id,randomUUID())
+ const result=await poll()
+ if(!('job' in result)||!result.job)throw new Error('Missing folder assignment')
+ const lease=result.job.lease,part=randomUUID(),sha256=checksum('abc')
+ await sql`INSERT INTO file_parts(job_id,part_index,file_id,size,sha256,verified_at) VALUES(${id},0,${part},3,${sha256},now())`.execute(db)
+ await sql`UPDATE file_jobs SET part_count=1,uploaded_bytes=3 WHERE id=${id}`.execute(db)
+ const completion={id,lease,parts:1,size:3,format:'restic-tar',sha256}
+ const status=()=>request('complete',{...completion,statusOnly:true})
+ expect(await request('complete',completion)).toEqual({ok:true,pending:true})
+ await expect(request('complete',completion)).rejects.toMatchObject({code:'LEASE_LOST'})
+ expect(await request('heartbeat',{id,lease})).toEqual({ok:true})
+ expect(await status()).toEqual({ok:false,pending:true})
+ // Simulate a crashed verifier before manifest reservation.
+ await sql`UPDATE file_jobs SET lease_hash='expired',expires_at=now()-interval '1 second' WHERE id=${id}`.execute(db)
+ const meta=spyOn(GoogleDriveClient.prototype,'metadata').mockImplementation(async fileId=>({
+  id:fileId,name:'steelkeep-'+id+'-000000.part',parents:['synthetic-folder'],version:'1',trashed:false,
+  mimeType:'application/x-tar',size:'3',capabilities:{canDownload:true},appProperties:{steelkeepPart:'1',jobId:id,index:'0',sha256}
+ }))
+ const read=spyOn(GoogleDriveClient.prototype,'download').mockImplementation(async()=>({
+  size:3,body:(async function*(){yield new TextEncoder().encode('abc')})(),close(){}
+ }))
+ const ids=spyOn(GoogleDriveClient.prototype,'generateIds').mockImplementation(async()=>[randomUUID()])
+ const write=spyOn(GoogleDriveClient.prototype,'uploadOrReconcileFile').mockImplementation(async input=>{
+  const bytes=input.body instanceof Uint8Array?input.body:new Uint8Array(await input.body.arrayBuffer())
+  return {id:input.id,name:input.name,mimeType:input.mimeType,parents:[input.parentId],sha256Checksum:checksum(bytes),
+   size:String(bytes.length),version:'1',trashed:false,capabilities:{canDownload:true},appProperties:input.appProperties}
+ })
+ try{
+  await finalizePendingFile(db)
+  expect(await inspect(id)).toMatchObject({status:'succeeded',lease_hash:null})
+  expect(await status()).toEqual({ok:true,pending:false})
+  await finalizePendingFile(db)
+  expect(read.mock.calls).toHaveLength(1)
+  expect(write.mock.calls).toHaveLength(1)
+ }finally{write.mockRestore();ids.mockRestore();read.mockRestore();meta.mockRestore()}
+}))
 
 test('Drive recognizes the first Restic tar part while subsequent parts remain binary',()=>fixture(async db=>{
  const {files,input,worker,request}=await setup(db)

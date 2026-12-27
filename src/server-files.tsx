@@ -8,12 +8,12 @@ import {api,ApiError,type Connection} from './state'
 import {readPendingBackups,writePendingBackups,type PendingBackups} from './pending-backups'
 import {planTime} from './plan-connections'
 import {Badge,bytes,date,Empty,Modal,Submit} from './ui'
-import type {FolderChoice,ServerPlanReview} from './server-plan-intent'
+import {fileRunRefused,type FolderChoice,type ServerPlanReview} from './server-plan-intent'
 import './server-files.css'
 
 type Worker={id:string;name:string;roots:string[];status:'online'|'offline'|'revoked';heartbeatAt:string|null;version:string|null;discovery?:Discovery|null}
 type OpenConnection=(kind:Connection['kind'],choice?:FolderChoice)=>void
-type FilePlan={id:string;name:string;workerId:string;root:string;storageId:string;cron:string|null;timezone:string;enabled:boolean;nextDue:string|null}
+type FilePlan={id:string;name:string;workerId:string;root:string;storageId:string;cron:string|null;timezone:string;enabled:boolean;nextDue:string|null;latest?:FileJob|null;active?:FileJob|null}
 type FileJob={id:string;format:'restic-tar'|'disk-image'|null;manifestSha256:string|null;partCount:number;uploadedBytes:number;planId:string;status:'queued'|'running'|'uploading'|'succeeded'|'failed'|'interrupted'|'skipped';createdAt:string;finishedAt:string|null;dueAt:string|null;sha256:string|null;size:number|null;fileId:string|null;errorCode:string|null}
 type FileOverview={owner:boolean;workers:Worker[];plans:FilePlan[];jobs:FileJob[]}
 type Editor={kind:'worker'}|{kind:'plan';plan?:FilePlan;choice?:FolderChoice&{storageId?:string}}|{kind:'archive';job:FileJob}
@@ -23,6 +23,13 @@ const imageWorker=(w?:Worker)=>w?.version==='2-image'
 const databaseFolder=(worker:Worker|undefined,root:string)=>worker?.discovery?.folders.some(f=>f.root===root&&f.kinds.includes('database'))===true
 const active=(job:FileJob)=>['queued','running','uploading'].includes(job.status)
 const confirmed=(error:unknown)=>error instanceof ApiError&&error.status>=400&&error.status<500&&error.status!==408
+const rejectedRun=(error:unknown)=>error instanceof ApiError&&fileRunRefused(error.status,error.code)
+function phase(job:FileJob){
+  if(job.status==='queued')return 'Waiting for worker'
+  if(job.status==='uploading'&&job.sha256)return 'Verifying archive'
+  if(job.partCount)return `${bytes(job.uploadedBytes)} · ${job.partCount} ${job.partCount===1?'part':'parts'} verified`
+  return job.status==='uploading'?'Sending to Drive':'Preparing archive'
+}
 const message=(error:unknown)=>error instanceof Error?error.message:'Request failed.'
 const canRecover=(job:FileJob)=>job.status==='succeeded'&&!!job.fileId&&!!job.sha256&&/^[0-9a-f]{64}$/i.test(job.sha256)
 
@@ -31,14 +38,22 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState('')
   const query=useQuery({
     queryKey:['server-files',actor],queryFn:()=>api<FileOverview>(base),
-    refetchInterval:q=>q.state.error instanceof ApiError&&[401,403,404].includes(q.state.error.status)?false:q.state.data?.jobs.some(active)?3000:15000,
+    refetchInterval:q=>q.state.error instanceof ApiError&&[401,403,404].includes(q.state.error.status)?false:q.state.data?.jobs.some(active)||q.state.data?.plans.some(p=>p.active)?3000:15000,
   })
   // Keep these run keys separate from database plan requests across page reloads.
   const pendingActor='server-files/'+actor
   const pending=useQuery({queryKey:['pending-file-backups',actor],queryFn:()=>readPendingBackups(window.sessionStorage,pendingActor),enabled:canRun,staleTime:Infinity})
   const data=query.data
   const hash=useLocation({select:location=>location.hash.replace(/^#/,'')})
-  const target=data?.plans.some(plan=>'plan-'+plan.id===hash)||data?.jobs.some(job=>'server-job-'+job.id===hash)?hash:null
+  const selectedId=/^server-job-([0-9a-f-]{36})$/i.exec(hash)?.[1]
+  const outsideWindow=!!data&&!!selectedId&&!data.jobs.some(job=>job.id===selectedId)
+  const detail=useQuery({
+    queryKey:['server-files',actor,'job',selectedId],queryFn:()=>api<FileJob>(base+'/jobs/'+selectedId),
+    enabled:outsideWindow&&!query.error,
+    refetchInterval:q=>outsideWindow&&!q.state.error&&q.state.data&&active(q.state.data)?3000:false,
+  })
+  const pinned=outsideWindow&&!detail.error?detail.data:undefined
+  const target=data?.plans.some(plan=>'plan-'+plan.id===hash)||data?.jobs.some(job=>'server-job-'+job.id===hash)||pinned?hash:null
   useEffect(()=>{
     if(!target)return
     const frame=requestAnimationFrame(()=>document.getElementById(target)?.scrollIntoView({block:'center'}))
@@ -59,7 +74,9 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,
   },[review,canConfigure,loadingConnections,query.isFetching,data,query.error,editor,connections,onReviewed])
   if(query.error&&(!data||query.error instanceof ApiError&&[401,403,404].includes(query.error.status)))return <div className="notice error" role="alert">{query.error.message}<button className="secondary small" onClick={()=>void query.refetch()}>Retry</button></div>
   if(!data)return <p className="panel-empty" role="status">Loading servers…</p>
-  const {workers,plans,jobs}=data
+  const {workers,plans}=data
+  const jobs=pinned?[pinned,...data.jobs]:data.jobs
+  const runningPlans=plans.filter(plan=>plan.active)
   const owner=data.owner&&canConfigure
   const devices=workers.filter(worker=>worker.status==='online'&&worker.roots.some(root=>!databaseFolder(worker,root)))
   const stores=connections.filter(row=>row.kind==='google_drive_storage'&&!row.config.readOnly&&!row.config.readOnlyRecovery)
@@ -91,16 +108,24 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,
       await api(`${base}/plans/${id}/run`,{idempotencyKey:key})
       update(saved=>{delete saved[id]})
     }catch(error){
-      if(sent&&confirmed(error)){
+      if(sent&&rejectedRun(error)){
         try{update(saved=>{delete saved[id]})}catch{/* Preserve the key if the browser refuses to clear it. */}
       }
-      setNotice(sent&&!confirmed(error)?'Run result unconfirmed. Use Recover result to check the same request.':message(error))
+      setNotice(sent&&!rejectedRun(error)?'Run result unconfirmed. Use Recover result to check the same request.':message(error))
     }finally{setBusy(false);reload()}
   }
   const planBlock=!devices.length?'An online worker must report an eligible folder or disk set.':!stores.length?'Connect writable Google Drive storage first.':null
   return <div className="server-files">
+    {outsideWindow&&detail.error&&<div className="notice error" role="alert">Could not open the requested job. {detail.error.message}<button className="secondary small" onClick={()=>void detail.refetch()}>Retry</button></div>}
+    {outsideWindow&&detail.isFetching&&!detail.data&&<p role="status" className="muted">Opening server job…</p>}
     {query.error&&<div className="notice error" role="alert">Displayed data may be stale. {query.error.message}<button className="secondary small" onClick={reload}>Retry</button></div>}
     {notice&&<div className="notice error" role="alert">{notice}<button className="secondary small" onClick={()=>setNotice('')}>Dismiss</button></div>}
+    {runningPlans.length>0&&<section className="panel sf-live" aria-label="Active server backups">
+      {runningPlans.map(plan=><Link key={plan.id} to="/$section" params={{section:'servers'}} hash={'server-job-'+plan.active!.id}>
+        <LoaderCircle className="spin" size={15} aria-hidden="true"/><strong>{plan.name}</strong>
+        <span>{phase(plan.active!)}</span><ArrowUpRight size={14} aria-hidden="true"/>
+      </Link>)}
+    </section>}
     <section className="panel">
       <div className="panel-heading"><div><h2>Remote workers</h2><p>{workers.filter(w=>w.status==='online').length} online · {workers.length} registered · Last checked {date(new Date(query.dataUpdatedAt).toISOString())}</p></div>
         <div className="actions"><Guide/><Guide image/>{owner&&<button className="primary small" onClick={()=>setEditor({kind:'worker'})}><Plus size={14}/>Add worker</button>}</div>
@@ -109,7 +134,11 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,
       <ul className="sf-list">{workers.map(worker=><li key={worker.id} className="sf-worker">
         <div className="sf-name"><span className="connection-icon violet"><Server size={18}/></span><div><strong>{worker.name}</strong><small>{imageWorker(worker)?'Disk images':worker.version?'Folders · v'+worker.version:'Awaiting setup'} · {worker.id.slice(0,8)}</small></div></div>
         <div><Badge status={worker.status}/><small>{worker.heartbeatAt?'Last seen '+date(worker.heartbeatAt):'No heartbeat received'}</small></div>
-        <div className="sf-roots">{worker.roots.length?worker.roots.map(root=><code key={root}>{imageWorker(worker)?<HardDrive size={12}/>:<Folder size={12}/>}{root}</code>):<span className="muted">No sources reported</span>}</div>
+        <div className="sf-roots">{worker.roots.length?worker.roots.map(root=>{
+          const plan=plans.find(p=>p.workerId===worker.id&&p.root===root&&p.enabled)
+          const label=<code>{imageWorker(worker)?<HardDrive size={12}/>:<Folder size={12}/>}{root}</code>
+          return plan?<a className="sf-root" href={'#plan-'+plan.id} aria-label={root+' · Go to '+plan.name} key={root}>{label}</a>:<span key={root}>{label}</span>
+        }):<span className="muted">No sources reported</span>}</div>
         {owner&&worker.status!=='revoked'&&<button className="secondary small" disabled={busy} onClick={()=>void revoke(worker)}>Revoke</button>}
         {!imageWorker(worker)&&worker.status!=='revoked'&&<DiscoveryReport worker={worker} plans={plans} hasStorage={!!stores.length} stale={!!query.error}
           canConfigure={canConfigure} busy={busy} onConnection={onConnection} onPlan={choice=>setEditor({kind:'plan',choice})}/>}
@@ -124,14 +153,14 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,
       {plans.length?<ul className="sf-list">{plans.map(plan=>{
         const worker=workers.find(w=>w.id===plan.workerId),storage=connections.find(c=>c.id===plan.storageId)
         const blocked=worker?.status!=='online'?'Worker '+(worker?.status??'unavailable'):!worker.roots.includes(plan.root)?'Source unavailable':databaseFolder(worker,plan.root)?'Database files detected. Use a database connection.':!storage?'Storage unavailable':''
-        const latest=jobs.find(j=>j.planId===plan.id)
-        const running=jobs.find(j=>j.planId===plan.id&&active(j)),recover=!!pending.data?.[plan.id]
+        const latest=plan.latest??jobs.find(j=>j.planId===plan.id)
+        const running=plan.active??jobs.find(j=>j.planId===plan.id&&active(j)),recover=!!pending.data?.[plan.id]
         return <li className="sf-plan" id={'plan-'+plan.id} key={plan.id}>
           <div className="sf-name"><span className="connection-icon blue">{imageWorker(worker)?<HardDrive size={18}/>:<Folder size={18}/>} </span><div><strong>{plan.name}</strong><small>{worker?.name??'Unknown worker'} / {plan.root} → {storage?.name??'Unknown storage'}</small></div></div>
           <div><div className="sf-label">{!plan.enabled&&<Badge status="paused"/>}{plan.cron?<code>{plan.cron}</code>:'Manual only'}</div>
             {plan.cron&&<small>{plan.enabled&&plan.nextDue?'Next '+planTime(plan.nextDue,plan.timezone)+' · ':''}{plan.timezone}</small>}
             {blocked&&<small className="sf-warning">{blocked}</small>}
-            {latest&&<a className="sf-activity" href={'#server-job-'+latest.id}>Latest <Badge status={latest.status}/><span>{date(latest.finishedAt??latest.createdAt)}</span></a>}
+            {latest&&<Link className="sf-activity" to="/$section" params={{section:'servers'}} hash={'server-job-'+latest.id}>Latest <Badge status={latest.status}/><span>{active(latest)?phase(latest):date(latest.finishedAt??latest.createdAt)}</span></Link>}
           </div>
           <div className="actions">
             {canConfigure&&!imageWorker(worker)&&<button className="secondary small" disabled={busy||!worker||worker.status==='revoked'} onClick={()=>setEditor({kind:'plan',plan})}><Clock size={14}/>Schedule</button>}
@@ -143,8 +172,8 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,
     <section className="panel">
       <div className="panel-heading"><div><h2>Server backup history</h2><p>Latest 100 jobs · Archive checks and offline recovery</p></div><Archive size={18}/></div>
       {jobs.length?<ul className="sf-list">{jobs.map(job=><li className="sf-job" key={job.id} id={'server-job-'+job.id} tabIndex={-1}>
-        <div><strong>{plans.find(p=>p.id===job.planId)?.name??job.planId}</strong><small>{job.dueAt?'Scheduled '+date(job.dueAt):'Manual · '+date(job.createdAt)} · {job.id.slice(0,8)}</small></div>
-        <div><Badge status={job.status}/>{job.errorCode&&<small className="sf-warning">{job.errorCode}</small>}</div>
+        <div>{pinned===job&&<small className="sf-pin">Selected job · outside recent history</small>}<a className="sf-link" href={'#plan-'+job.planId}><strong>{plans.find(p=>p.id===job.planId)?.name??job.planId}</strong></a><small>{job.dueAt?'Scheduled '+date(job.dueAt):'Manual · '+date(job.createdAt)} · <a className="sf-link" href={'#server-job-'+job.id}>{job.id.slice(0,8)}</a></small></div>
+        <div><Badge status={job.status}/>{active(job)&&<small>{phase(job)}</small>}{job.errorCode&&<small className="sf-warning">{job.errorCode}</small>}</div>
         <div>{(job.size!==null||job.uploadedBytes>0)&&<span className="numeric">{bytes(job.size??job.uploadedBytes)}</span>}
           {job.partCount>0&&<small>{job.format==='disk-image'?'Disk image':'Folder'} · {job.partCount} {job.partCount===1?'part':'parts'} verified</small>}{job.finishedAt&&<small>Finished {date(job.finishedAt)}</small>}</div>
         {canRecover(job)&&<button className="secondary small" onClick={()=>setEditor({kind:'archive',job})}>View archive<ArrowUpRight size={14}/></button>}
@@ -254,11 +283,12 @@ function PlanForm({plan,choice,devices,stores,busy,setBusy,done,reload}:FormActi
     if(scheduled&&!schedule.cron){setError('Enter a cron expression or choose manual runs.');return}
     setBusy(true);setError('')
     try{
-      if(plan)await api(`${base}/plans/${plan.id}/schedule`,{...schedule,enabled:form.has('enabled')})
+      if(plan)await api(`${base}/plans/${plan.id}/schedule`,{...schedule,enabled:form.has('enabled'),expected:{enabled:plan.enabled,cron:plan.cron,timezone:plan.timezone}})
       else await api(base+'/plans',{...schedule,name:String(form.get('name')).trim(),root,workerId,storageId})
       done()
     }catch(error){
-      if(confirmed(error))setError(message(error))
+      if(error instanceof ApiError&&error.code==='SCHEDULE_CHANGED'){setUncertain(true);setError(error.message);reload()}
+      else if(confirmed(error))setError(message(error))
       else{setUncertain(true);setError('The save result is unknown. Close this dialog and check the plan list before trying again.');reload()}
     }finally{setBusy(false)}
   }

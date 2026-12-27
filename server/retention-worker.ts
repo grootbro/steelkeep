@@ -29,8 +29,15 @@ async function lockedContext(db:Kysely<Schema>,id:string){
  const job=await db.selectFrom('retention_jobs').selectAll().where('id','=',id).forUpdate().executeTakeFirstOrThrow()
  return {plan,artifact,job}
 }
+async function cancelBeforeDelete(db:Kysely<Schema>,context:Awaited<ReturnType<typeof lockedContext>>,failure:{code:string;message:string}){
+ const {artifact,job}=context
+ await db.updateTable('artifacts').set({deletion_state:'active'}).where('id','=',artifact.id).execute()
+ await db.updateTable('retention_jobs').set({status:'cancelled',finished_at:sql`clock_timestamp()`,next_attempt_at:null,error_code:failure.code,error_message:failure.message}).where('id','=',job.id).execute()
+ await audit(db,job.actor,'retention.deletion.cancelled',job.id)
+}
 async function eligible(db:Kysely<Schema>,context:Awaited<ReturnType<typeof lockedContext>>){
  const {plan,artifact,job}=context
+ let survivorId:string|undefined
  if(job.kind==='manual'){
   if(!['queued','deleting','held'].includes(artifact.deletion_state))throw new AppError('DELETION_REVIEW_CHANGED','The snapshot deletion reservation changed.',409)
   const source=await db.selectFrom('connections').selectAll().where('id','=',artifact.source_id).executeTakeFirstOrThrow()
@@ -39,7 +46,8 @@ async function eligible(db:Kysely<Schema>,context:Awaited<ReturnType<typeof lock
  }else{
   if(!plan||!plan.retention_enabled||plan.retention_policy.mode==='keep_all'||plan.retention_revision!==job.policy_revision)throw new AppError('RETENTION_POLICY_CHANGED','Cleanup authorization changed. Review this reserved job before retrying.',409)
   const selected=await retentionSelection(db,plan,undefined,artifact.id)
-  if(artifact.retention_locked||!selected.candidates.some(row=>row.id===artifact.id))throw new AppError('RETENTION_NOT_ELIGIBLE','This backup is kept by policy or protected by a lock or restore.',409)
+  survivorId=selected.survivorId
+  if(!survivorId||survivorId===artifact.id||artifact.retention_locked||!selected.candidates.some(row=>row.id===artifact.id))throw new AppError('RETENTION_NOT_ELIGIBLE','This backup is kept by policy or protected by a lock or restore.',409)
  }
  const storage=await db.selectFrom('connections').selectAll().where('id','=',artifact.storage_id).forUpdate().executeTakeFirstOrThrow()
  if(storage.kind!=='s3'||storage.revision!==job.storage_revision)throw new AppError('RETENTION_STORAGE_CHANGED','Storage settings changed. Review cleanup authorization before retrying.',409)
@@ -47,11 +55,11 @@ async function eligible(db:Kysely<Schema>,context:Awaited<ReturnType<typeof lock
  if(job.kind==='manual'){
   const source=await db.selectFrom('connections').selectAll().where('id','=',artifact.source_id).executeTakeFirstOrThrow(),publication=deletionPublication(artifact,run,source,storage)
   if(!publication.valid||publication.fingerprint!==job.manual_fingerprint)throw new AppError('DELETION_REVIEW_CHANGED','The immutable publication or connection revision changed after deletion was reviewed.',409)
-  return {storage,settings}
+  return {storage,settings,survivorId}
  }
  const extension=extensions[artifact.engine],expected=[settings.prefix,run.id,run.execution_token,artifact.id+extension].filter(Boolean).join('/')
  if(!plan||!extension||!run.execution_token||run.type!=='backup'||run.status!=='succeeded'||run.artifact_id!==artifact.id||run.plan_id!==plan.id||run.source_id!==artifact.source_id||run.storage_id!==artifact.storage_id||artifact.object_key!==expected||!Number.isSafeInteger(Number(artifact.size))||Number(artifact.size)<=0||!/^[a-f0-9]{64}$/.test(artifact.sha256))throw new AppError('RETENTION_OWNERSHIP_UNCERTAIN','The stored object is not a verified immutable publication owned by this backup plan.',409)
- return {storage,settings}
+ return {storage,settings,survivorId}
 }
 function verifyHead(head:HeadObjectOutput,artifact:Selectable<Schema['artifacts']>,etag?:string|null){
  if(head.ContentLength!==Number(artifact.size)||head.Metadata?.sha256!==artifact.sha256||head.Metadata?.engine!==artifact.engine||typeof head.ETag!=='string'||!head.ETag||head.ETag==='*'||head.ETag.length>1024||/[\r\n\0]/.test(head.ETag)||etag&&head.ETag!==etag)throw new AppError('RETENTION_OBJECT_CHANGED','Stored object size, checksum metadata or conditional identity differs from the published backup. It was not deleted.',409)
@@ -114,12 +122,31 @@ export async function processRetentionJob(db:Kysely<Schema>,epoch:string,externa
    await owner(trx,epoch);const context=await lockedContext(trx,pending.id),{job,artifact}=context
    if(job.status==='succeeded')return
    if(job.execution_token!==token||job.status!=='deleting'||!job.object_etag)throw new AppError('RETENTION_WORKER_FENCED','Cleanup ownership or object identity changed.',409)
-   const {storage,settings}=await eligible(trx,context),client=storageClient(settings,unseal<S3Secret>(storage.secret),job.kind==='manual'?1:2)
+   const {storage,settings,survivorId}=await eligible(trx,context),client=storageClient(settings,unseal<S3Secret>(storage.secret),job.kind==='manual'?1:2)
    const object={Bucket:settings.bucket,Key:artifact.object_key,...(job.object_version_id?{VersionId:job.object_version_id}:{})}
    try{
     let head:HeadObjectOutput
     try{head=await client.send(new HeadObjectCommand(object),{abortSignal:signal})}catch(error){if(missing(error)){await finish(trx,context);return}throw error}
     verifyHead(head,artifact,job.object_etag)
+    if(job.kind==='policy'){
+     // Hold the surviving row through the conditional delete. A concurrent
+     // reservation or uncertain storage check must leave this copy intact.
+     const survivor=survivorId&&await trx.selectFrom('artifacts').selectAll()
+      .where('id','=',survivorId).where('deletion_state','=','active').where('availability','=','present')
+      .where('source_id','=',artifact.source_id).where('storage_id','=',artifact.storage_id)
+      .where('object_key','!=',artifact.object_key).forUpdate().skipLocked().executeTakeFirst()
+     const unavailable=new AppError('RETENTION_SURVIVOR_UNCONFIRMED','Cleanup stopped because a separate retained backup could not be confirmed in storage.',409)
+     if(!survivor)throw unavailable
+     try{
+      verifyHead(await client.send(new HeadObjectCommand({Bucket:settings.bucket,Key:survivor.object_key}),{abortSignal:signal}),survivor)
+     }catch(error){
+      if(job.attempt!==1)throw unavailable
+      // Nothing was deleted on this first attempt. Release the candidate and
+      // prevent the stale survivor from filling another retention slot.
+      await trx.updateTable('artifacts').set({availability:missing(error)?'missing':error instanceof AppError?'changed':'unknown',checked_at:sql`clock_timestamp()`}).where('id','=',survivor.id).execute()
+      return cancelBeforeDelete(trx,context,unavailable)
+     }
+    }
     await client.send(new DeleteObjectCommand({...object,IfMatch:job.object_etag}),{abortSignal:signal})
     try{await client.send(new HeadObjectCommand(object),{abortSignal:signal});throw new AppError('RETENTION_DELETE_UNCONFIRMED','Storage still reports the selected object after deletion. The backup remains reserved.',409)}catch(error){if(!missing(error))throw error}
     await finish(trx,context,true)
@@ -130,6 +157,9 @@ export async function processRetentionJob(db:Kysely<Schema>,epoch:string,externa
   await db.transaction().execute(async trx=>{
    const context=await lockedContext(trx,pending.id),{job,artifact}=context
    if(job.execution_token!==token||job.worker_epoch!==epoch||job.status!=='deleting')return
+   if(job.kind==='policy'&&job.attempt===1&&['RETENTION_SURVIVOR_UNCONFIRMED','RETENTION_NOT_ELIGIBLE'].includes(failure.code)){
+    return cancelBeforeDelete(trx,context,failure)
+   }
    const again=job.kind==='policy'&&retry&&job.attempt<job.max_attempts
    await trx.updateTable('retention_jobs').set({status:again?'retry_wait':'held',next_attempt_at:again?sql`clock_timestamp()+make_interval(secs=>${10*2**(job.attempt-1)})`:null,error_code:failure.code,error_message:failure.message}).where('id','=',job.id).execute()
    await trx.updateTable('artifacts').set({deletion_state:'held'}).where('id','=',artifact.id).execute();await audit(trx,job.actor,'retention.deletion.held',job.id)

@@ -3,6 +3,7 @@ import {sql,type Kysely} from 'kysely'
 import {z} from 'zod'
 import type {Schema} from './db'
 import {AppError} from './security'
+import {verifiedRestore} from './dashboard-recovery'
 
 const kinds=['database','drive','folder','image'] as const
 const pageSize=12
@@ -26,7 +27,7 @@ export const recoveryCatalogResponse=t.Object({
  total:t.Integer(),offset:t.Integer(),rows:t.Array(t.Object({
   kind,id:t.String(),sourceId:t.String(),name:t.String(),storage:t.String(),engine:t.String(),
   createdAt:t.String(),size:t.Integer(),sha256:t.String(),availability:nullable,checkedAt:nullable,
-  fileId:nullable,manifestSha256:nullable,partCount:t.Integer()
+  fileId:nullable,manifestSha256:nullable,partCount:t.Integer(),verifiedRestoreAt:nullable
  }),{maxItems:pageSize})
 })
 export type RecoveryCatalog=typeof recoveryCatalogResponse.static
@@ -70,10 +71,14 @@ export async function recoveryCatalog(db:Kysely<Schema>,query:z.infer<typeof rec
  SELECT counts.total,row_to_json(page) AS item FROM (SELECT count(*)::int AS total FROM filtered) counts
  LEFT JOIN LATERAL (
   SELECT kind,id,source_id AS "sourceId",name,storage,engine,
+   CASE WHEN kind IN ('database','drive') THEN (
+    SELECT to_char(max(r.finished_at) AT TIME ZONE 'UTC',${utc}) FROM runs r
+    WHERE r.artifact_id=visible.id AND r.source_id=visible.source_id AND ${verifiedRestore}
+   ) END AS "verifiedRestoreAt",
    to_char(created_at AT TIME ZONE 'UTC',${utc}) AS "createdAt",size,sha256,availability,
    to_char(checked_at AT TIME ZONE 'UTC',${utc}) AS "checkedAt",
    file_id AS "fileId",manifest_sha256 AS "manifestSha256",part_count AS "partCount"
-  FROM filtered ORDER BY created_at DESC,id DESC,kind LIMIT ${pageSize} OFFSET ${offset}
+  FROM (SELECT * FROM filtered ORDER BY created_at DESC,id DESC,kind LIMIT ${pageSize} OFFSET ${offset}) visible
  ) page ON true ORDER BY page."createdAt" DESC,page.id DESC,page.kind`.execute(db)
  return {total:rows[0].total,offset,rows:rows.flatMap(row=>row.item?[row.item]:[])}
 }

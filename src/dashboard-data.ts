@@ -1,13 +1,14 @@
 import {isStorageKind} from '../shared/connections'
 import type {Job,Overview} from './state'
 
-export function activityDays(data:Overview,jobs:Job[]){
-  const end=new Date(data.serverTime)
+export function activityDays(data:Overview,jobs:Job[],range:7|14|30=14){
+  const series=range===30?data.activity30:data.activity
+  const end=new Date(data.activityWindow?.to??data.serverTime)
   end.setUTCHours(0,0,0,0)
-  return Array.from({length:14},(_,index)=>{
+  return Array.from({length:range},(_,index)=>{
     const day=new Date(end)
-    day.setUTCDate(day.getUTCDate()-13+index)
-    const key=day.toISOString().slice(0,10),supplied=data.activity?.find(item=>item.date===key),recent=jobs.filter(job=>job.created_at.slice(0,10)===key)
+    day.setUTCDate(day.getUTCDate()-range+1+index)
+    const key=day.toISOString().slice(0,10),supplied=series?.find(item=>item.date===key),recent=jobs.filter(job=>job.created_at.slice(0,10)===key)
     return {key,label:day.toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'}),backup:supplied?.backup??recent.filter(job=>job.type==='backup').length,restore:supplied?.restore??recent.filter(job=>job.type==='restore').length,failed:supplied?.failed??recent.filter(job=>job.status==='failed').length}
   })
 }

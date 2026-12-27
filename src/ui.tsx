@@ -16,7 +16,7 @@ export function ValidationDetails({value}:{value:Record<string,unknown>}){
 export function Empty({icon,heading,children,action,compact=false}:{icon:ReactNode;heading:string;children:ReactNode;action?:ReactNode;compact?:boolean}){return <div className={`empty ${compact?'compact':''}`}><div className="empty-icon">{icon}</div><h3>{heading}</h3><p>{children}</p>{action}</div>}
 export function Submit({busy,children,disabled=false}:{busy:boolean;children:ReactNode;disabled?:boolean}){return <button className="primary" disabled={busy||disabled}>{busy&&<LoaderCircle className="spin" size={15}/>} {children}</button>}
 let modalLocks=0,restorePageScroll:(()=>void)|null=null
-function lockPageScroll(){
+export function lockPageScroll(){
  if(modalLocks++===0){
   const body=document.body,root=document.documentElement,x=window.scrollX,y=window.scrollY,properties=['overflow-x','overflow-y','position','top','left','width','padding-right'] as const,saved=properties.map(name=>[name,body.style.getPropertyValue(name),body.style.getPropertyPriority(name)] as const),rootSaved=['overflow-x','overflow-y'].map(name=>[name,root.style.getPropertyValue(name),root.style.getPropertyPriority(name)] as const),gap=window.innerWidth-root.clientWidth
   root.style.overflow='hidden';body.style.overflow='hidden';body.style.position='fixed';body.style.top=`${-y}px`;body.style.left=`${-x}px`;body.style.width='100%'

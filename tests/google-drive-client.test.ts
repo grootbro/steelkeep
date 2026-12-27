@@ -11,6 +11,14 @@ function client(fetcher:(input:RequestInfo|URL,init?:RequestInit)=>Promise<Respo
 }
 async function bytes(file:{body:AsyncIterable<Uint8Array>;close():void}){try{const result:Uint8Array[]=[];for await(const chunk of file.body)result.push(chunk);return Buffer.concat(result)}finally{file.close()}}
 
+test('Drive read rate limits remain temporary after retries while denied access stays explicit',async()=>{
+ let attempts=0
+ const limited=client(async()=>{attempts++;return json({error:{errors:[{reason:'rateLimitExceeded'}]}},403,{'retry-after':'0'})})
+ await expect(limited.metadata(id)).rejects.toMatchObject({code:'GOOGLE_DRIVE_UNAVAILABLE'})
+ expect(attempts).toBe(3)
+ await expect(client(async()=>json({error:{errors:[{reason:'insufficientPermissions'}]}},403)).metadata(id)).rejects.toMatchObject({code:'GOOGLE_DRIVE_ACCESS_DENIED'})
+})
+
 test('worker tar uploads match Drive receipts and still require a valid content digest',async()=>{
  const job={id:'synthetic-job',sha256,size:3}
  let checksum=sha256

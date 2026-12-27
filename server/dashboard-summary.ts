@@ -26,10 +26,10 @@ export async function dashboardSummary(db:Kysely<Schema>){
     SELECT (created_at AT TIME ZONE 'UTC')::date AS day,
       count(*) FILTER(WHERE type='backup')::int AS backup,count(*) FILTER(WHERE type='restore')::int AS restore,
       count(*) FILTER(WHERE status='failed')::int AS failed,${counts} AS statuses
-    FROM operations WHERE created_at>=(((now() AT TIME ZONE 'UTC')::date-13)::timestamp AT TIME ZONE 'UTC') GROUP BY 1
+    FROM operations WHERE created_at>=(((now() AT TIME ZONE 'UTC')::date-29)::timestamp AT TIME ZONE 'UTC') GROUP BY 1
    ) SELECT to_char(days.day,'YYYY-MM-DD') AS date,coalesce(backup,0) AS backup,coalesce(restore,0) AS restore,
     coalesce(failed,0) AS failed,coalesce(statuses,(SELECT ${counts} FROM operations WHERE false)) AS "statusCounts"
-   FROM (SELECT (now() AT TIME ZONE 'UTC')::date-i AS day FROM generate_series(0,13) i) days
+   FROM (SELECT (now() AT TIME ZONE 'UTC')::date-i AS day FROM generate_series(0,29) i) days
    LEFT JOIN daily USING(day) ORDER BY days.day`.execute(db),
   sql<Totals>`WITH operations AS NOT MATERIALIZED (${operations})
    SELECT count(*)::int AS total,count(*) FILTER(WHERE status='succeeded')::int AS succeeded,
@@ -54,7 +54,7 @@ export async function dashboardSummary(db:Kysely<Schema>){
  ])
  return {
   serverJobs:servers.rows.map(job=>({...job,created_at:new Date(job.created_at).toISOString(),finished_at:job.finished_at?new Date(job.finished_at).toISOString():null})),
-  activity:activity.rows,activityWindow:{from:activity.rows[0].date,to:activity.rows.at(-1)!.date,timezone:'UTC' as const},
+  activity30:activity.rows,activity:activity.rows.slice(-14),activityWindow:{from:activity.rows.at(-14)!.date,to:activity.rows.at(-1)!.date,timezone:'UTC' as const},
   jobSummary:{...summary.rows[0],windowDays:30,scope:'all installation jobs'},
   storageSummary:{...storage.rows[0],scope:'Active snapshots and published server archives. Verified sources count database and Drive sources with a tested retained snapshot.'}
  }

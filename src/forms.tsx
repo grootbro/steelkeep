@@ -122,7 +122,7 @@ export function PlanForm({connections,plan,initialConnection,onDone}:{connection
     const form=new FormData(event.currentTarget)
     try{
       const body={name:String(form.get('name')),cron:scheduled?cron:null,timezone,enabled:form.has('enabled')}
-      if(plan)await api(`/plans/${plan.id}`,body,'PATCH')
+      if(plan)await api(`/plans/${plan.id}`,{...body,revision:plan.revision},'PATCH')
       else {const {enabled:_,...create}=body;await api('/plans',{...create,sourceId:source,storageId:storage})}
       onDone()
     }catch(err){setError(err instanceof Error?err.message:'Could not save the backup plan.')}finally{setBusy(false)}

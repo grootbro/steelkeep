@@ -38,3 +38,8 @@
 }
 
 .sidebar-account strong{color:var(--ink)}
+.sidebar-drawer{margin:0;padding:0;inset:0 auto 0 0;width:min(290px,90vw);height:100dvh;max-width:none;max-height:none;border:0;background:var(--sidebar);color:inherit;overscroll-behavior:contain}
+.sidebar-drawer::backdrop{background:#080e1ba3}
+.app .sidebar-drawer .sidebar{position:static;width:100%;height:100%;overflow-y:auto;overscroll-behavior:contain;padding-bottom:max(16px,env(safe-area-inset-bottom))}
+.sidebar-drawer .sidebar :is(.mobile-close,.sidebar-utilities .icon-button){width:42px;height:42px}
+.sidebar-drawer .sidebar > *{flex-shrink:0}

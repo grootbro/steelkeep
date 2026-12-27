@@ -9,6 +9,7 @@ import type {Schema} from './db'
 import {authorize,tokenHash,type Principal} from './auth'
 import {audit} from './agents'
 import {AppError} from './security'
+import {dueSlots} from './due-slots'
 import {nextOccurrence} from './services'
 import {workingDirectory} from './backup'
 import {driveClient,verifyDriveContent} from './storage'
@@ -28,7 +29,8 @@ const name=z.string().trim().min(1).max(80)
 const id=z.uuid()
 const schedule={cron:z.string().trim().min(1).max(80).nullable(),timezone:z.string().min(1).max(80)}
 export const filePlanInput=z.strictObject({name,workerId:id,root:alias,storageId:id,...schedule})
-export const fileScheduleInput=z.strictObject({enabled:z.boolean(),...schedule})
+const scheduleState=z.strictObject({enabled:z.boolean(),...schedule})
+export const fileScheduleInput=scheduleState.extend({expected:scheduleState.optional()})
 export const maxFileUpload=512*1024**2 // Legacy v1 single-request bound.
 export const maxPartBytes=128*1024**2
 const maxParts=40960
@@ -44,19 +46,32 @@ function next(input:{cron:string|null;timezone:string},now:Date){
 }
 async function clock(db:DB){return (await sql<{now:Date}>`select clock_timestamp() as now`.execute(db)).rows[0].now}
 
+// This projection is the only job data exposed to the operator. Never select
+// request keys or assignment hashes, even in the per-plan summaries.
+const fileJobFields=sql`id,plan_id AS "planId",status,created_at AS "createdAt",finished_at AS "finishedAt",due_at AS "dueAt",
+ sha256,size::float8 AS size,format,manifest_sha256 AS "manifestSha256",part_count AS "partCount",uploaded_bytes::float8 AS "uploadedBytes",
+ CASE WHEN status='succeeded' THEN file_id END AS "fileId",error_code AS "errorCode"`
+
 export class ServerFiles{
  constructor(private db:DB){}
+ async job(p:Principal,jobId:string){
+  authorize(p,'read')
+  const row=(await sql`SELECT ${fileJobFields} FROM file_jobs WHERE id=${parse(id,jobId)}`.execute(this.db)).rows[0]
+  if(!row)throw new AppError('NOT_FOUND','Server backup job not found.',404)
+  return row
+ }
  async list(p:Principal){
   authorize(p,'read')
   const workers=await sql`SELECT id,name,roots,version,discovery,heartbeat_at AS "heartbeatAt",
    CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN heartbeat_at > now()-interval '60 seconds' THEN 'online' ELSE 'offline' END AS status
    FROM file_workers ORDER BY created_at DESC`.execute(this.db)
-  const plans=await sql`SELECT id,name,worker_id AS "workerId",root,storage_id AS "storageId",cron,timezone,enabled,next_due AS "nextDue"
-   FROM file_plans ORDER BY created_at DESC`.execute(this.db)
-  const jobs=await sql`SELECT id,plan_id AS "planId",status,created_at AS "createdAt",finished_at AS "finishedAt",due_at AS "dueAt",
-   sha256,size::float8 AS size,format,manifest_sha256 AS "manifestSha256",part_count AS "partCount",uploaded_bytes::float8 AS "uploadedBytes",
-   CASE WHEN status='succeeded' THEN file_id END AS "fileId",error_code AS "errorCode"
-   FROM file_jobs ORDER BY created_at DESC LIMIT 100`.execute(this.db)
+  const plans=await sql`SELECT p.id,name,worker_id AS "workerId",root,storage_id AS "storageId",cron,timezone,enabled,next_due AS "nextDue",
+   row_to_json(latest) AS latest,row_to_json(running) AS active
+   FROM file_plans p
+   LEFT JOIN LATERAL (SELECT ${fileJobFields} FROM file_jobs WHERE plan_id=p.id ORDER BY created_at DESC,id DESC LIMIT 1) latest ON true
+   LEFT JOIN LATERAL (SELECT ${fileJobFields} FROM file_jobs WHERE plan_id=p.id AND status IN ('queued','running','uploading')) running ON true
+   ORDER BY p.created_at DESC,p.id DESC`.execute(this.db)
+  const jobs=await sql`SELECT ${fileJobFields} FROM file_jobs ORDER BY created_at DESC,id DESC LIMIT 100`.execute(this.db)
   return {owner:owner(p),workers:workers.rows,plans:plans.rows,jobs:jobs.rows}
  }
  async enroll(p:Principal,label:string){
@@ -108,6 +123,12 @@ export class ServerFiles{
   const v=parse(fileScheduleInput,input)
   return this.db.transaction().execute(async db=>{
    const due=next(v,await clock(db))
+   if(v.expected){
+    const current=(await sql<z.infer<typeof scheduleState>>`SELECT enabled,cron,timezone FROM file_plans WHERE id=${plan} FOR UPDATE`.execute(db)).rows[0]
+    if(!current||current.enabled!==v.expected.enabled||current.cron!==v.expected.cron||current.timezone!==v.expected.timezone){
+     throw new AppError('SCHEDULE_CHANGED','The schedule changed. Close and reopen it to review the latest settings.',409)
+    }
+   }
    // Preserve a pending slot on an unchanged schedule, even if it became due while saving.
    const changed=await sql`UPDATE file_plans SET enabled=${v.enabled},cron=${v.cron},timezone=${v.timezone},
     next_due=CASE WHEN enabled AND ${v.enabled} AND cron=${v.cron} AND timezone=${v.timezone} AND next_due IS NOT NULL
@@ -141,19 +162,30 @@ async function enqueue(db:DB,plan:string,k:string,due:Date|null=null,skip:string
 }
 
 export async function scheduleFiles(db:DB){
+ // Never hold up other schedules while rereading parts from Drive.
+ if(!finalizing){
+  finalizing=finalizePendingFile(db).catch(()=>console.warn('File finalization did not complete; check the job status.'))
+   .finally(()=>{finalizing=undefined})
+ }
  await sql`UPDATE file_jobs SET status=CASE WHEN status='queued' THEN 'failed' ELSE 'interrupted' END,
-  error_code=CASE WHEN status<>'queued' THEN 'LEASE_EXPIRED'
+  error_code=CASE WHEN status='uploading' AND file_id IS NOT NULL THEN 'PUBLICATION_UNCONFIRMED'
+   WHEN status<>'queued' THEN 'LEASE_EXPIRED'
    WHEN expires_at>=created_at+interval '168 hours' THEN 'QUEUE_TIMEOUT'
    ELSE 'WORKER_TIMEOUT' END,finished_at=clock_timestamp(),lease_hash=NULL
-  WHERE status IN ('queued','running','uploading') AND expires_at<=clock_timestamp()`.execute(db)
+  WHERE status IN ('queued','running','uploading') AND expires_at<=clock_timestamp()
+   AND NOT (status='uploading' AND sha256 IS NOT NULL AND file_id IS NULL AND deadline>clock_timestamp())`.execute(db)
  await db.transaction().execute(async trx=>{
   const plans=await sql<{id:string;cron:string;timezone:string;next_due:Date}>`SELECT id,cron,timezone,next_due FROM file_plans
    WHERE enabled AND next_due<=clock_timestamp() ORDER BY next_due LIMIT 50 FOR UPDATE SKIP LOCKED`.execute(trx)
   for(const plan of plans.rows){
-   const now=await clock(trx),due=plan.next_due,k='slot:'+due.toISOString()
-   const job=await enqueue(trx,plan.id,k,due,now.getTime()-due.getTime()>60000?'MISSED_SLOT':null)
-   if(!job)await enqueue(trx,plan.id,k,due,'OVERLAP')
-   await sql`UPDATE file_plans SET next_due=${next(plan,now)} WHERE id=${plan.id}`.execute(trx)
+   const now=await clock(trx),window=dueSlots(plan.cron,plan.timezone,plan.next_due,now)
+   for(const due of window.slots){
+    const k='slot:'+due.toISOString()
+    const missed=due!==window.slots.at(-1)||now.getTime()-due.getTime()>60000
+    const job=await enqueue(trx,plan.id,k,due,missed?'MISSED_SLOT':null)
+    if(!job)await enqueue(trx,plan.id,k,due,'OVERLAP')
+   }
+   await sql`UPDATE file_plans SET next_due=${window.next} WHERE id=${plan.id}`.execute(trx)
   }
  })
 }
@@ -220,7 +252,7 @@ export async function publishFileArchive(client:ReturnType<typeof driveClient>,i
 }
 
 const mismatch=()=>new AppError('CHECKSUM_MISMATCH','Archive bytes do not match the worker digest.',409)
-type Publication={worker:string;storage:string;l:Upload;index:number|null;completion:Completion|null;image:boolean}
+type Publication={worker:string;storage:string;l:Upload;index:number|null;completion:Completion|null;image:boolean;archiveHash?:ReturnType<typeof createHash>}
 type Drive=ReturnType<typeof driveClient>
 type Part={index:number;id:string;size:number;sha256:string}
 const partName=(job:string,index:number)=>'steelkeep-'+job+'-'+String(index).padStart(6,'0')+'.part'
@@ -231,16 +263,47 @@ const partTags=(jobId:string,index:number,sha256:string)=>({steelkeepPart:'1',jo
 // A bounded cache keeps the running full-archive digest, never the archive.
 // If requests land on another API process, replay only verified Drive reads.
 const hashes=new Map<string,{count:number;hash:ReturnType<typeof createHash>}>()
+let finalizing:Promise<void>|undefined
 
-async function manifest(db:DB,client:Drive,parentId:string,worker:string,job:Completion,signal:AbortSignal){
+// A multipart job with an expected digest and no manifest ID is durable intent
+// to verify. Only readback may be reclaimed. After an ID is reserved, an
+// interrupted publication must be reconciled; never allocate a replacement.
+export async function finalizePendingFile(db:DB){
+ const lease=key()
+ const row=(await sql<Omit<Completion,'lease'>&{worker:string;storage:string}>`
+  WITH candidate AS (
+   SELECT j.id FROM file_jobs j
+   WHERE status='uploading' AND sha256 IS NOT NULL AND file_id IS NULL
+    AND (lease_hash IS NULL OR expires_at<=clock_timestamp()) AND deadline>clock_timestamp()
+   ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+  )
+  UPDATE file_jobs j SET lease_hash=${tokenHash(lease)},expires_at=${windowSql}
+  FROM candidate c,file_plans p,file_workers w
+  WHERE j.id=c.id AND j.plan_id=p.id AND p.worker_id=w.id AND w.revoked_at IS NULL
+  RETURNING j.id,j.size::float8 AS size,j.sha256,j.part_count AS parts,j.format,
+    p.worker_id AS worker,p.storage_id AS storage`.execute(db)).rows[0]
+ if(!row)return
+ const {worker,storage,...details}=row,completion={...details,lease}
+ const controller=new AbortController()
+ const pulse=setInterval(async()=>{
+  try{
+   const updated=await sql`UPDATE file_jobs j SET expires_at=${windowSql} FROM file_plans p
+    WHERE ${active(worker,completion)} AND j.status='uploading' RETURNING j.id`.execute(db)
+   if(!updated.rows.length)controller.abort()
+  }catch{controller.abort()}
+ },25000)
+ try{
+  await publish(db,null,{worker,storage,l:completion,completion,index:null,image:completion.format==='disk-image'},controller.signal)
+ }finally{clearInterval(pulse)}
+}
+
+async function manifest(db:DB,client:Drive,parentId:string,worker:string,job:Completion,signal:AbortSignal,archiveHash?:ReturnType<typeof createHash>){
  const rows=(await sql<Part>`SELECT part_index AS "index",file_id AS id,size,sha256 FROM file_parts
   WHERE job_id=${job.id} AND verified_at IS NOT NULL ORDER BY part_index`.execute(db)).rows
  if(rows.length!==job.parts||rows.some((r,i)=>r.index!==i)||rows.reduce((n,r)=>n+r.size,0)!==job.size)throw invalid()
  const parts=rows.map(r=>({...r,name:partName(job.id,r.index)}))
- const saved=hashes.get(job.id)
- hashes.delete(job.id)
  let hash
- if(saved?.count===job.parts)hash=saved.hash
+ if(archiveHash)hash=archiveHash
  else{
   hash=createHash('sha256')
   for(const part of parts){
@@ -277,24 +340,24 @@ async function* checkedBytes(request:Request,l:Upload,archiveHash?:ReturnType<ty
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
 }
 
-async function publish(db:DB,request:Request,ticket:Publication){
+async function publish(db:DB,request:Request|null,ticket:Publication,background?:AbortSignal){
  const {worker,l,index,storage,completion}=ticket
  let dir:string|undefined,writing=false
  try{
-  const signal=AbortSignal.any([request.signal,AbortSignal.timeout(3600000)])
+  const signal=background??AbortSignal.any([request!.signal,AbortSignal.timeout(3600000)])
   const saved=hashes.get(l.id)
   const hash=index===0?createHash('sha256'):saved?.count===index?saved.hash:undefined
   let body:Blob|undefined
   if(!completion){
    dir=await workingDirectory()
    const path=join(dir,'archive')
-   await pipeline(checkedBytes(request,l,hash),createWriteStream(path,{flags:'wx',mode:0o600}),{signal})
+   await pipeline(checkedBytes(request!,l,hash),createWriteStream(path,{flags:'wx',mode:0o600}),{signal})
    body=Bun.file(path)
   }
   const store=await db.selectFrom('connections').selectAll().where('id','=',storage).executeTakeFirstOrThrow()
   if(store.kind!=='google_drive_storage'||store.config.readOnly)throw invalid()
   const client=driveClient(db,store,signal,true),parentId=String(store.config.folderId)
-  const descriptor=completion?await manifest(db,client,parentId,worker,completion,signal):null
+  const descriptor=completion?await manifest(db,client,parentId,worker,completion,signal,ticket.archiveHash):null
   const [fileId]=await client.generateIds(1)
   if(index!==null){
    const ready=await sql`INSERT INTO file_parts(job_id,part_index,file_id,sha256,size)
@@ -320,7 +383,7 @@ async function publish(db:DB,request:Request,ticket:Publication){
    return {ok:true}
   }
   const ready=await sql`UPDATE file_jobs j SET file_id=${fileId} FROM file_plans p
-   WHERE ${active(worker,l)} AND j.status='uploading' RETURNING j.id`.execute(db)
+   WHERE ${active(worker,l)} AND j.status='uploading' AND j.file_id IS NULL RETURNING j.id`.execute(db)
   if(!ready.rows.length)throw lost()
   writing=true
   if(descriptor){
@@ -352,6 +415,16 @@ export async function workerRequest(db:DB,request:Request,action:string){
   if(!row)throw denied()
   const worker=row.id
   if(action==='poll')return {result:await claim(trx,worker,parse(poll,body))}
+  if(action==='complete'&&body?.statusOnly===true){
+   // A result query never starts/replays a write. The original assignment
+   // lease is retired at handoff; check worker ownership and exact receipt.
+   const l=parse(completeSchema.extend({statusOnly:z.literal(true)}),body)
+   const result=(await sql<{status:string}>`SELECT j.status FROM file_jobs j JOIN file_plans p ON p.id=j.plan_id
+    WHERE p.worker_id=${worker} AND j.id=${l.id} AND j.sha256=${l.sha256} AND j.size=${l.size}
+     AND j.format=${l.format} AND j.part_count=${l.parts}`.execute(trx)).rows[0]
+   if(!result)throw lost()
+   return {result:{ok:result.status==='succeeded',pending:result.status==='uploading'}}
+  }
   if(upload||action==='complete'){
    if(upload&&(request.headers.get('content-type')!=='application/octet-stream'||!request.body))throw invalid()
    const completion=action==='complete'?parse(completeSchema,body):null
@@ -380,16 +453,34 @@ export async function workerRequest(db:DB,request:Request,action:string){
    if(index!==null&&(index!==job.part_count||index>=maxParts))throw invalid()
    if(completion&&(completion.parts!==job.part_count||completion.size!==job.bytes))throw invalid()
    if(action==='upload'&&job.part_count!==0)throw invalid()
+   // Pin the fast path before awaiting the commit, so eviction cannot
+   // turn an accepted short request into a full synchronous reread.
+   const saved=completion?hashes.get(l.id):undefined
+   if(completion)hashes.delete(l.id)
+   if(completion&&saved?.count!==completion.parts){
+    const accepted=await sql`UPDATE file_jobs j SET status='uploading',size=${l.size},sha256=${l.sha256},
+     format=${completion.format},lease_hash=NULL,expires_at=j.deadline
+     FROM file_plans p WHERE ${active(worker,l)} AND j.status='running' AND j.file_id IS NULL RETURNING j.id`.execute(trx)
+    if(!accepted.rows.length)throw lost()
+    return {result:{ok:true,pending:true}}
+   }
    const changed=await sql`UPDATE file_jobs j SET status='uploading',expires_at=${windowSql}
     FROM file_plans p WHERE ${active(worker,l)} AND j.status='running' RETURNING j.id`.execute(trx)
    if(!changed.rows.length)throw lost()
-   return {publication:{worker,l,storage:job.storage_id,index,completion,image}}
+   return {publication:{worker,l,storage:job.storage_id,index,completion,image,archiveHash:saved?.hash}}
   }
   if(action==='heartbeat'){
    const l=parse(leaseSchema,body)
    const updated=await sql`UPDATE file_jobs j SET expires_at=${windowSql} FROM file_plans p
     WHERE ${active(worker,l)} AND j.status IN ('running','uploading') RETURNING j.id`.execute(trx)
-   if(!updated.rows.length)throw lost()
+   if(!updated.rows.length){
+    // A poller may be waiting for a server-owned completion. It can keep
+    // its own queue alive, but cannot renew or replace the verifier lease.
+    const waiting=await sql`SELECT 1 FROM file_jobs j JOIN file_plans p ON p.id=j.plan_id
+     WHERE j.id=${l.id} AND p.worker_id=${worker} AND j.status='uploading' AND j.sha256 IS NOT NULL
+      AND j.deadline>clock_timestamp()`.execute(trx)
+    if(!waiting.rows.length)throw lost()
+   }
    await sql`UPDATE file_workers SET heartbeat_at=clock_timestamp() WHERE id=${worker}`.execute(trx)
    // A healthy worker cannot poll for another job during a capture or upload.
    // Preserve its queue without reviving expired work or extending another lease.

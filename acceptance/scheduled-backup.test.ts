@@ -8,7 +8,7 @@ import {S3Client,HeadBucketCommand,GetObjectCommand} from '@aws-sdk/client-s3'
 const acceptance=process.env.STEELKEEP_ACCEPTANCE==='synthetic-local-schedule'?test:test.skip
 const metadataUrl='postgres://steelkeep:local-metadata-only@127.0.0.1:54371/steelkeep',workspace=resolve(import.meta.dir,'..')
 type Connection={id:string;name:string;kind:string;config:Record<string,unknown>}
-type Plan={id:string;name:string;source_id:string;storage_id:string;cron:string|null;timezone:string;enabled:boolean;next_due:string|null}
+type Plan={id:string;revision:string;name:string;source_id:string;storage_id:string;cron:string|null;timezone:string;enabled:boolean;next_due:string|null}
 type Occurrence={plan_id:string;due_at:string;outcome:string;run_id:string|null}
 type Job={id:string;plan_id:string;source_id:string;storage_id:string;idempotency_key:string;type:string;status:string;attempt:number;artifact_id:string|null;events?:Array<{phase:string;message:string}>}
 const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
@@ -41,7 +41,8 @@ acceptance('minute cron creates one native PostgreSQL backup with a unique sched
       planId=rows[0].id
     }
     if(!planId)return
-    const disabled=await api<Plan>(`/plans/${planId}`,{name,cron,timezone,enabled:false},'PATCH')
+    const revision=(await api<Plan[]>('/plans')).find(p=>p.id===planId)?.revision
+    const disabled=await api<Plan>(`/plans/${planId}`,{name,cron,timezone,enabled:false,revision},'PATCH')
     if(disabled.id!==planId||disabled.name!==name||disabled.source_id!==sourceId||disabled.storage_id!==storageId||disabled.enabled||disabled.next_due!==null)throw new Error('The dedicated acceptance schedule was not safely disabled.')
   }
   async function totals(){

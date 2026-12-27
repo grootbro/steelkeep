@@ -27,7 +27,7 @@ module.exports = async function checkRecovery({page, theme, directory}) {
     checked++
     await route.fulfill({json:{availability:checked===2?'missing':'present',stale:false}})
   })
-  await page.getByRole('button',{name:'Check page',exact:true}).click()
+  await page.getByRole('button',{name:'Check 10 snapshots',exact:true}).click()
   const batch=page.getByRole('dialog',{name:'Check storage on this page'})
   assert.equal(await batch.locator('li').count(),10)
   await batch.getByRole('button',{name:'Check 10 snapshots'}).click()

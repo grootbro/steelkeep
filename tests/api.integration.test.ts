@@ -92,10 +92,14 @@ test('renaming a scheduled plan preserves an unprocessed slot and pause/resume s
   try{
     const due=new Date('2025-01-01T03:00:00Z')
     await db.updateTable('plans').set({next_due:due}).where('id','=',plan.id).execute()
-    const settings={name:'Renamed schedule',timezone:'UTC',cron:'0 3 * * *',enabled:true}
-    expect((await service.updatePlan(plan.id,settings)).next_due).toEqual(due)
-    expect((await service.updatePlan(plan.id,{...settings,enabled:false})).next_due).toBeNull()
-    const resumed=await service.updatePlan(plan.id,settings)
+    const settings={revision:(await service.plans()).find(p=>p.id===plan.id)!.revision,name:'Renamed schedule',timezone:'UTC',cron:'0 3 * * *',enabled:true}
+    const renamed=await service.updatePlan(plan.id,settings)
+    expect(renamed.next_due).toEqual(due)
+    const paused=await service.updatePlan(plan.id,{...settings,revision:renamed.revision,enabled:false})
+    expect(paused.next_due).toBeNull()
+    await expect(service.updatePlan(plan.id,{...settings,revision:renamed.revision})).rejects.toMatchObject({code:'PLAN_CHANGED'})
+    expect((await service.plans()).find(p=>p.id===plan.id)?.enabled).toBe(false)
+    const resumed=await service.updatePlan(plan.id,{...settings,revision:paused.revision})
     expect(resumed.next_due).not.toBeNull()
     expect(resumed.next_due!.getTime()).toBeGreaterThan(due.getTime())
   }finally{

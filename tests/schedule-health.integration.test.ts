@@ -52,6 +52,16 @@ test('the dashboard and MCP separate missed slots from retained manual copies',a
    const text=await rpc.text()
    const result=JSON.parse(text.startsWith('{')?text:text.split('\n').find(line=>line.startsWith('data:'))!.slice(5))
    expect(result.result.structuredContent.data).toEqual(report)
+   const journal='http://localhost/api/v1/operations'
+   expect((await app.handle(new Request(journal))).status).toBe(401)
+   expect((await app.handle(new Request(journal+'?offset=-1',{headers}))).status).toBe(422)
+   for(const [query,total] of [['',3],['?kind=server',2],['?kind=database',1],['?search=Documents&status=failed',1],['?search=%25',0]] as const){
+    const response=await app.handle(new Request(journal+query,{headers}))
+    expect(response.status).toBe(200)
+    const page=await response.json() as {total:number;rows:unknown[]}
+    expect(page.total).toBe(total)
+    expect(page.rows).toHaveLength(total)
+   }
    const scheduled=randomUUID()
    await sql`INSERT INTO runs(id,plan_id,type,status,idempotency_key,source_id,storage_id)
     VALUES (${scheduled},${plan},'backup','succeeded','slot',${source},${storage})`.execute(db)

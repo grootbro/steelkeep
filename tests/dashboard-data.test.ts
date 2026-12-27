@@ -12,6 +12,17 @@ test('activity uses UTC dates and authoritative daily data, without counting fai
   expect(days.at(-1)).toMatchObject({key:'2026-11-01',backup:12,restore:3,failed:2})
   expect(activityDays(base,jobs).at(-1)).toMatchObject({backup:1,restore:0,failed:1})
 })
+test('chart windows follow the UTC report boundary even across midnight',()=>{
+  const report:Overview={...base,activityWindow:{from:'2026-10-18',to:'2026-10-31',timezone:'UTC'},
+    activity:[{date:'2026-10-25',backup:7,restore:0,failed:0}],
+    activity30:[{date:'2026-10-02',backup:5,restore:1,failed:2}]}
+  const week=activityDays(report,[],7),month=activityDays(report,[],30)
+  expect(week).toHaveLength(7)
+  expect(week[0]).toMatchObject({key:'2026-10-25',backup:7})
+  expect(month).toHaveLength(30)
+  expect(month[0]).toMatchObject({key:'2026-10-02',backup:5,restore:1,failed:2})
+  expect(month.at(-1)?.key).toBe('2026-10-31')
+})
 test('chart ticks are distinct integers and fit the highest operation count',()=>{
   for(const count of [0,1,2,4,5,9,10,19,100,401]){
     const scale=activityScale(count)

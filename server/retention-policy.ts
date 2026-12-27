@@ -2,8 +2,8 @@ import {AppError} from './security'
 
 // Locked or reserved snapshots never fill keep slots. See THIRD-PARTY-NOTICES.md.
 export type RetentionPolicy={mode:'keep_all'}|{mode:'days';days:number}|{mode:'gfs';keepDaily:number;keepWeekly:number;keepMonthly:number}
-export type RetentionProtection='locked'|'restore_review'|'restore_active'|'restore_uncertain'|'deletion_reserved'
-export type RetentionRow={id:string;created_at:Date;size:string;retention_locked:boolean;deletion_state:string;pin:RetentionProtection|null}
+export type RetentionProtection='locked'|'restore_review'|'restore_active'|'restore_uncertain'|'deletion_reserved'|'availability_unconfirmed'|'last_available'
+export type RetentionRow={id:string;created_at:Date;size:string;retention_locked:boolean;deletion_state:string;availability:string;pin:RetentionProtection|null}
 export const retentionScanLimit=10000,retentionBatchLimit=20
 export function retentionPolicy(value:unknown):RetentionPolicy{
  const p=value as Record<string,unknown>|null
@@ -24,7 +24,7 @@ function period(date:Date,formatter:Intl.DateTimeFormat){
 export function selectRetention(rows:RetentionRow[],policy:RetentionPolicy,now:Date,timezone:string,cutoff:Date,includeReservedId?:string){
  const protectedRows:Array<{id:string;reason:RetentionProtection}>=[],eligible:RetentionRow[]=[]
  for(const row of rows){
-  const reason=row.retention_locked?'locked':row.pin??(row.deletion_state!=='active'&&row.id!==includeReservedId?'deletion_reserved':null)
+  const reason=row.retention_locked?'locked':row.pin??(row.deletion_state!=='active'&&row.id!==includeReservedId?'deletion_reserved':row.availability!=='present'?'availability_unconfirmed':null)
   if(reason)protectedRows.push({id:row.id,reason});else eligible.push(row)
  }
  eligible.sort((a,b)=>b.created_at.getTime()-a.created_at.getTime()||b.id.localeCompare(a.id))
@@ -40,6 +40,9 @@ export function selectRetention(rows:RetentionRow[],policy:RetentionPolicy,now:D
    if(monthAge>=0&&monthAge<policy.keepMonthly&&!months.has(bucket.month)){months.add(bucket.month);kept.add(row.id)}
   }
  }
- const candidates=eligible.filter(row=>!kept.has(row.id)).map(row=>({id:row.id,createdAt:row.created_at.toISOString(),size:row.size,reason:policy.mode==='days'?'expired_days' as const:'outside_gfs' as const}))
- return {candidates,protectedRows,kept:kept.size,bytes:candidates.reduce((sum,row)=>sum+BigInt(row.size),0n).toString()}
+ // Age-only policies and empty calendar windows may otherwise expire every copy.
+ const survivorId=eligible.find(row=>kept.has(row.id))?.id??eligible[0]?.id
+ if(survivorId&&!kept.size)protectedRows.push({id:survivorId,reason:'last_available'})
+ const candidates=eligible.filter(row=>row.id!==survivorId&&!kept.has(row.id)).map(row=>({id:row.id,createdAt:row.created_at.toISOString(),size:row.size,reason:policy.mode==='days'?'expired_days' as const:'outside_gfs' as const}))
+ return {candidates,protectedRows,survivorId,kept:kept.size,bytes:candidates.reduce((sum,row)=>sum+BigInt(row.size),0n).toString()}
 }
