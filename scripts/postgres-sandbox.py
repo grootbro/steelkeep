@@ -164,7 +164,7 @@ def restore(cid, major, dump, sha256):
         if item.startswith(b'EXTENSION '):
             require(item.strip() == b'EXTENSION - pg_trgm', 'INVALID_ARCHIVE')
         toc.append(line)
-    require(toc, 'INVALID_ARCHIVE')
+    require(toc, "NO_DATA")
     docker('exec', '-i', cid, '/bin/sh', '-ceu', 'umask 077; cat > /tmp/toc', payload=b'\n'.join(toc)+b'\n')
     docker('exec', cid, 'pg_restore', '--exit-on-error', '--no-owner', '--no-acl', '--no-tablespaces',
            '--single-transaction', '--no-password', '-h', '/tmp', '-U', USER, '-d', DB,
@@ -243,7 +243,7 @@ def main():
             manifest = json.loads(prefix)
         except ValueError:
             raise Failure('MANIFEST_MISMATCH') from None
-    with tempfile.TemporaryFile() as dump:
+    with tempfile.TemporaryFile(buffering=0) as dump:
         read_archive(sys.stdin.buffer, dump, args.size, args.sha256)
         with sandbox(args.image) as (cid, major):
             restore(cid, major, dump, args.sha256)

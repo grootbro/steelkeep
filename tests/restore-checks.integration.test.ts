@@ -18,8 +18,8 @@ test('isolated checks are opt-in, serialized, artifact-specific, fenced and obse
     await sql`CREATE TEMP TABLE ${sql.table(table)} (LIKE public.${sql.table(table)} INCLUDING ALL)`.execute(db)
    }
    await sql`CREATE TEMP TABLE audit_events(actor text,action text,subject_id uuid)`.execute(db)
-   await sql`INSERT INTO notification_channels(id,name,kind,config,secret,events) VALUES
-    (gen_random_uuid(),'Test','webhook','{}','fixture','{"failure":true,"success":true}')`.execute(db)
+   await sql`INSERT INTO notification_channels(id,name,kind,config,secret,events,enabled) VALUES
+    (gen_random_uuid(),'Test','webhook','{}','fixture','{"failure":true,"success":true}',true)`.execute(db)
    const a=randomUUID(),b=randomUUID(),other=randomUUID(),source=randomUUID(),mysql=randomUUID(),storage=randomUUID()
    await sql`INSERT INTO connections(id,name,kind,config,secret) VALUES
     (${source},'Source','postgres','{}','fixture'),(${storage},'Vault','s3','{}','fixture'),(${mysql},'Other','mysql','{}','fixture')`.execute(db)
