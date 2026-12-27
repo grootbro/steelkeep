@@ -8,6 +8,8 @@ Policies:
 - **Days:** retain snapshots at or newer than the cutoff, calculated in the plan's timezone using calendar-day subtraction.
 - **Recent, weekly and monthly (GFS)** keeps the union of the latest N eligible snapshots, the newest snapshot in each of the latest N Monday-start weeks, and the newest snapshot in each of the latest N calendar months. “Recent” counts individual snapshots. Protected snapshots are excluded before calculating keep slots.
 
+For automatic S3 cleanup, only snapshots recorded as present can satisfy retention tiers. Unconfirmed objects are protected. Even when all retention windows have expired, Steelkeep keeps at least one eligible copy and checks the surviving object's metadata before deleting another. A failed check blocks that deletion. Google Drive automatic deletion remains disabled.
+
 Locked snapshots, live unconsumed restore reviews, active restores and uncertain restore reservations are excluded. A validated successful restore no longer pins its source archive forever; its target reservation remains intact. Queued, deleting and uncertain cleanup reservations prevent new restore reviews and starts. Snapshot history remains as a tombstone after confirmed absence.
 
 Saving policies requires both `configure` and `backup:delete`. Running cleanup, granting a snapshot lock and retrying a held cleanup require `backup:delete`. Existing stored browser/agent grants are not upgraded by migration; sign in again for new owner permissions or explicitly issue an appropriately scoped agent token. Legacy file-based grants cannot acquire deletion permission.

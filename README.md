@@ -118,9 +118,11 @@ Try this with a small PostgreSQL database and a separate empty target on the sam
 
 ## Recovery Center
 
+Open **Jobs → All operations** for a live view of databases, Drive and server archives. Select **Servers** to track a file upload or open a specific job, including older jobs. The Dashboard chart covers 7, 14 or 30 days. Its disk card shows free space when the data volume probe is configured.
+
 Press **⌘K** or **Ctrl+K** to jump to a page, connection or recent job. In **Jobs** and **Snapshots**, save up to six filter sets per view in this browser. Search text stays out of saved filters.
 
-Search by source, destination, UTC date, ID or SHA-256. Use **All copies of this source** to compare recovery points. **Check page** checks storage metadata for the database and Drive snapshots on the current page. Folder and disk archives show their publication record separately.
+Search by source, destination, UTC date, ID or SHA-256. Use **All copies of this source** to compare recovery points. **Check N snapshots** shows how many database and Drive objects can be checked on this page. The check reads storage metadata. Each row also shows whether that exact copy has a verified restore. Folder and disk archives show their publication record separately.
 
 | Question | Where to look |
 | :--- | :--- |

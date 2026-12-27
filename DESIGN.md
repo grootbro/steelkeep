@@ -4,11 +4,11 @@ Mode: Operate. Steelkeep is a workspace for configuring backups, tracking jobs a
 
 ## Visual thesis
 
-The Milk/Graphite workspace uses a quiet sidebar, compact violet actions and Inter. Overview leads with backup totals and a full-width activity chart. Recent jobs, per-source recovery evidence and storage data show what needs an operator's attention.
+The Milk/Graphite workspace uses a quiet sidebar, compact violet actions and Inter. Overview leads with schedule attention, recovery evidence, disk space and retained copies. Recent jobs, per-source recovery evidence and storage data show what needs an operator's attention.
 
 ## Composition and navigation
 
-250px sidebar, desktop main gutter 32px, page heading separated by a hairline. Dashboard: three summary cards; 14-day UTC activity chart; compact job rows (roughly two thirds) alongside job-status grid and storage distribution. Below 1220px jobs and side panels form separate rows; below 680px sidebar becomes a drawer. Connections and snapshots use dense tables. Backup plans show route, schedule, timezone, next runs, policy and occurrence history. No marketing hero, eyebrow or workflow filler.
+250px sidebar, desktop main gutter 32px, page heading separated by a hairline. Dashboard: four summary cards; 7/14/30-day UTC activity chart; compact job rows (roughly two thirds) alongside job-status grid and storage distribution. Below 1220px jobs and side panels form separate rows; below 680px sidebar becomes a drawer. Connections and snapshots use dense tables. Backup plans show route, schedule, timezone, next runs, policy and occurrence history. No marketing hero, eyebrow or workflow filler.
 
 ## Tokens
 
@@ -21,9 +21,9 @@ The Milk/Graphite workspace uses a quiet sidebar, compact violet actions and Int
 
 ## Data and interaction rules
 
-All cards/charts derive from API DTOs. Summary counts/bytes use full artifact aggregates; fallback labels explicitly say recent. Thirty-day success rate excludes cancelled/interrupted from denominator and is not restore validation. Chart groups backup/restore created jobs per UTC day, with failed as overlapping subset, never stacked twice. Latest jobs are sorted with active operations first. Volume distribution is explicitly bounded to recent 100 artifacts.
+All cards/charts derive from API DTOs. Summary counts/bytes use full artifact aggregates; fallback labels explicitly say recent. Thirty-day success rate excludes cancelled/interrupted from denominator and is not restore validation. Chart groups backup/restore created jobs per UTC day, with failed as overlapping subset, never stacked twice. Latest jobs are sorted with active operations first. Volume distribution uses retained copies. Free space refers to the monitored volume.
 
-REST action success invalidates overview/jobs/detail queries; jobs use TanStack DB query-backed collection. No optimistic terminal state or made-up percentage. Job detail shows phase, timestamps, heartbeat, bounded safe validation metadata and event log. Stale heartbeat shows uncertainty. Run status vocabulary matches the API: queued, running, cancelling, succeeded, failed, cancelled, interrupted. The completed string is a phase, not a run status. Cancel requests wait for worker state; restore cancellation asks for explicit confirmation and explains that partial data and a blocked target are possible after writes begin.
+REST action success invalidates overview/jobs/detail queries; the combined jobs list uses a paginated TanStack Query feed. No optimistic terminal state or made-up percentage. Job detail shows phase, timestamps, heartbeat, bounded safe validation metadata and event log. Stale heartbeat shows uncertainty. Run status vocabulary matches the API: queued, running, cancelling, succeeded, failed, cancelled, interrupted. The completed string is a phase, not a run status. Cancel requests wait for worker state; restore cancellation asks for explicit confirmation and explains that partial data and a blocked target are possible after writes begin.
 
 The job inspector groups operation status, metadata and cancellation in a compact
 header above timestamped phases and logs. The native dialog owns one scroll region.

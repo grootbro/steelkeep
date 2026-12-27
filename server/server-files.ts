@@ -405,7 +405,7 @@ async function publish(db:DB,request:Request|null,ticket:Publication,background?
  }finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>console.warn('File backup scratch cleanup failed',l.id))}
 }
 
-export async function workerRequest(db:DB,request:Request,action:string){
+export async function workerRequest(db:DB,request:Request,action:string):Promise<Awaited<ReturnType<typeof claim>>|{ok:boolean;pending?:boolean}>{
  const token=request.headers.get('authorization')?.match(/^Bearer (skfw_[a-f0-9]{64})$/)?.[1]
  if(!token||request.headers.has('cookie')||request.headers.has('origin'))throw denied()
  const upload=action==='upload'||action==='part'

@@ -30,7 +30,7 @@ module.exports = async function checkRecovery({page, theme, directory}) {
   await page.getByRole('button',{name:'Check 10 snapshots',exact:true}).click()
   const batch=page.getByRole('dialog',{name:'Check storage on this page'})
   assert.equal(await batch.locator('li').count(),10)
-  await batch.getByRole('button',{name:'Check 10 snapshots'}).click()
+  await batch.getByRole('button',{name:'Start check',exact:true}).click()
   await batch.getByText('10 of 10 checked · 9 present').waitFor()
   assert.equal(checked,10)
   await page.keyboard.press('Escape')

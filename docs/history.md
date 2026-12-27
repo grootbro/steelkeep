@@ -1,6 +1,8 @@
 # Full history
 
-Jobs and Snapshots offer **Recent activity** and **Full history**. Recent activity retains the lightweight live operational view. Full history pages through stored records, including records older than the latest 100. Filters include database, storage, date range and creation order, plus operation/status for jobs or engine, availability and cleanup state for snapshots. Date inputs include the full local calendar day across daylight-saving transitions.
+**Jobs → All operations** combines database, Drive and server jobs. Read the same view with `GET /api/v1/operations` or MCP `list_operations`. Filter by `kind` (all, database, server), `status` and `search`. Uploads count as running. Each page holds up to 25 rows, active work first, ordered by creation time and ID. Use `offset` for the next page. As jobs start and finish, rows can move between pages. Open a historic server job directly with `GET /api/v1/server-files/jobs/:id` or MCP `get_server_file_job`.
+
+**Jobs → Database & Drive details** and **Snapshots → Full history** retain the cursor-based history of regular jobs and snapshots. Filters include database, storage, date range and creation order, plus operation/status for jobs or engine, availability and cleanup state for snapshots. Date inputs include the full local calendar day across daylight-saving transitions.
 
 `GET /api/v1/history/jobs` and `/api/v1/history/snapshots` accept bounded pages of up to 100 records; the UI uses 30. `GET /api/v1/backups/:id` retrieves an older snapshot directly, with its tombstone and latest restore validation. Corresponding read-scoped MCP tools are `browse_job_history`, `browse_snapshot_history` and `get_backup`. Existing list endpoints keep their original array shapes.
 
