@@ -2,8 +2,10 @@
 .journal-tools,.journal footer,.journal-tabs,.journal-search{display:flex;align-items:center;gap:10px}
 .journal-tools{padding:18px 20px;flex-wrap:wrap}
 .journal-tabs{gap:2px;margin-right:auto;background:var(--ground);padding:3px;border-radius:8px}
-.journal-tabs button{color:var(--muted);font-size:12px;padding:9px 12px;border-radius:6px;white-space:nowrap}
-.journal-tabs button[aria-pressed=true]{background:var(--raised);color:var(--ink);font-weight:600}
+.journal-tabs button,.journal button.journal-row{appearance:none;background:transparent;border:0;cursor:pointer;font-family:inherit}
+.journal button.journal-row{border-top:1px solid var(--line)}
+.journal-tabs button{color:var(--muted);font-size:12px;border:1px solid transparent;padding:9px 12px;border-radius:6px;white-space:nowrap}
+.journal-tabs button[aria-pressed=true]{background:var(--raised);border-color:var(--line);color:var(--ink);font-weight:600}
 .journal-tabs button:hover,.journal-row:hover strong{color:var(--accent)}
 .journal-search{position:relative;min-width:150px;flex:1;max-width:320px}
 .journal-search svg{position:absolute;left:12px;color:var(--muted)}
@@ -14,7 +16,7 @@
 .journal-row,.journal-head{display:grid;width:100%;align-items:center;text-align:left;grid-template-columns:34px minmax(0,1fr) minmax(130px,21%) minmax(150px,20%) 16px;gap:12px;padding:14px 20px;border-top:1px solid var(--line);color:var(--ink);font-size:13px;border-radius:0;text-decoration:none}
 .journal-head{font-size:12px;color:var(--muted);background:var(--ground);padding-block:10px}
 .journal-head span:first-child{grid-column:1/3}
-.journal-row:hover{background:var(--ground)}
+.journal .journal-row:hover{background:var(--ground)}
 .journal-row:focus-visible{outline-offset:-3px}
 .journal-row>svg,.journal-row small{color:var(--muted)}
 .journal-row small,.journal-route strong,.journal-date time{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -24,10 +26,20 @@
 .journal-date,.journal footer{font-variant-numeric:tabular-nums;font-size:12px}
 .journal footer,.journal>p{padding:14px 20px;border-top:1px solid var(--line);color:var(--muted)}
 .journal footer span{margin-right:auto}
+@media(max-width:680px){
+ .app .page-header:has(~.journal)>.actions{flex:0 0 auto}
+}
+@container (max-width:335px){
+ .journal-tools .journal-tabs button{font-size:11px}
+ .journal-tools .journal-search{min-width:100%}
+ .journal .journal-tools select{width:100%}
+ .journal footer span{width:100%}
+}
 @container (max-width:740px){
  .journal-tools{padding:14px}
  .journal-tabs{width:100%;justify-content:space-between}
- .journal-tabs button{flex:1;padding:9px 4px}
+ .journal-tabs button{flex:1;padding:9px 3px}
+ .journal-search input::placeholder{font-size:12px}
  .journal-search{max-width:none;min-width:115px}
  .journal-tools select{min-width:110px}
  .journal-head,.journal-row>svg,.journal-date small{display:none}

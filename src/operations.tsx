@@ -18,7 +18,7 @@ function Entry({row,onSelect}:{row:OperationRow;onSelect:(id:string)=>void}){
      <small>{restore?'Restore from '+row.name:(row.type==='image'?'Disk image':row.type==='folder'?'Folder':'Backup')+' → '+row.destination}</small>
    </span>
    <span className="journal-state"><Badge status={row.status}/>
-     <small>{row.error??(row.phase==='uploading'&&Number(row.uploaded)>0?bytes(row.uploaded!)+' sent':row.phase!==row.status?row.phase.replaceAll('_',' '):'')}</small>
+     <small>{row.error??(row.phase==='uploading'&&Number(row.uploaded)>0?bytes(row.uploaded!)+' sent':row.phase!==row.status&&row.phase!=='completed'?row.phase.replaceAll('_',' '):'')}</small>
    </span>
    <span className="journal-date"><time dateTime={row.created}>{date(row.created)}</time>
      <small>{row.started?duration({started_at:row.started,finished_at:row.finished}):row.size?bytes(row.size):row.id.slice(0,8)}</small>
@@ -46,7 +46,7 @@ export function Operations({onSelect,actor}:{onSelect:(id:string)=>void;actor?:s
      <div className="journal-tabs" role="group" aria-label="Job type">
       {operationKinds.map(k=><button type="button" key={k} aria-pressed={k===kind} onClick={()=>{setKind(k);setOffset(0)}}>{labels[k]}</button>)}
      </div>
-     <label className="journal-search"><Search size={16} aria-hidden/><input type="search" aria-label="Search jobs" placeholder="Search jobs, storage or ID" maxLength={100} value={text} onChange={e=>setText(e.target.value)}/></label>
+     <label className="journal-search"><Search size={16} aria-hidden/><input type="search" aria-label="Search jobs" placeholder="Search jobs" maxLength={100} value={text} onChange={e=>setText(e.target.value)}/></label>
      <select aria-label="Job status" value={status} onChange={e=>{setStatus(e.target.value);setOffset(0)}}>
       {operationStates.map(s=><option key={s} value={s}>{s==='all'?'All statuses':s[0].toUpperCase()+s.slice(1)}</option>)}
      </select>

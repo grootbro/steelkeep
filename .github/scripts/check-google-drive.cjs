@@ -177,6 +177,7 @@ async function captureDashboard({ browser, storageState }) {
       await page.setViewportSize({width:1440,height:900})
       await page.getByRole('button',{name:'All jobs',exact:true}).click()
       await page.locator('button.journal-row').first().waitFor()
+      assert.ok(await page.locator('button.journal-row').first().evaluate(el=>getComputedStyle(el).borderLeftWidth==='0px'),'Job rows should not render native button frames')
       await page.screenshot({path:directory+'/jobs-'+theme+'.png',animations:'disabled'})
       await page.goto('/overview',{waitUntil:'domcontentloaded'})
       await lower.getByRole('heading',{name:'Latest jobs',exact:true}).waitFor()
