@@ -46,7 +46,7 @@ async function seed() {
       (SELECT count(*)::int FROM owner_account) AS owners,
       (SELECT count(*)::int FROM runs) AS runs,
       (SELECT count(*)::int FROM artifacts) AS artifacts`)).rows[0]
-    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 21, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
+    assert.deepEqual(row, { database: 'steelkeep_drive_ci', actor: 'steelkeep_drive_ci', schema: 22, connections: 0, owners: 0, runs: 0, artifacts: 0 }, 'Run only after the isolated integration fixture has cleaned its own records.')
     const rows = [
       { id: sourceConnection, name: 'Synthetic work documents', kind: 'google_drive', folder: sourceFolder, purpose: 'source' },
       { id: currentStorage, name: 'Synthetic Drive archive storage', kind: 'google_drive_storage', folder: archiveFolder, purpose: 'storage' },
@@ -89,7 +89,7 @@ async function captureDashboard({ browser, storageState }) {
       if (artifact) {
         const engine = source === postgres ? 'postgres' : source === mongo ? 'mongodb' : 'google_drive'
         await db.query(`INSERT INTO artifacts(id,run_id,source_id,storage_id,object_key,size,sha256,engine,server_version,tool_version,created_at,checked_at)
-          VALUES($1,$2,$3,$4,$1::uuid::text,$5,$6,$7,'demo','demo',$8,$9)`, [artifact, id, source, archive, size, 'a'.repeat(64), engine, finished, checked ? new Date(finished.getTime() + minute) : finished])
+          VALUES($1,$2,$3,$4,$1::uuid::text,$5,$6,$7,$10,'demo',$8,$9)`, [artifact, id, source, archive, size, 'a'.repeat(64), engine, finished, checked ? new Date(finished.getTime() + minute) : finished, engine==='postgres'?'17.3':engine==='mongodb'?'8.0.5':'demo'])
       }
       return artifact
     }

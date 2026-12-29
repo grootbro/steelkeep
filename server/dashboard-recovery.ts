@@ -19,7 +19,7 @@ export const verifiedChecks=sql`
  SELECT a.id AS artifact_id,a.source_id,c.id AS job_id,c.plan_id,c.finished_at,a.created_at
  FROM restore_checks c JOIN artifacts a ON a.id=c.artifact_id
  JOIN runs b ON b.id=a.run_id AND b.artifact_id=a.id AND b.plan_id=c.plan_id AND b.source_id=a.source_id
- WHERE a.deletion_state='active' AND a.engine='postgres' AND b.type='backup' AND b.status='succeeded'
+ WHERE a.deletion_state='active' AND a.engine IN ('postgres','mongodb','mysql') AND b.type='backup' AND b.status='succeeded'
  AND c.status='succeeded' AND c.finished_at IS NOT NULL AND c.error_code IS NULL
  AND c.sha256=a.sha256 AND c.size=a.size AND c.size>0 AND c.tables>0 AND c.rows>0`
 export const retainedProofs=sql`

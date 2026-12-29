@@ -2,7 +2,7 @@ import {useState} from 'react'
 import {Link} from '@tanstack/react-router'
 import {useQuery} from '@tanstack/react-query'
 import {ArrowUpRight,ChevronDown,Database,Server,ShieldCheck} from 'lucide-react'
-import type {CheckReport} from '../shared/restore-checks'
+import {checkLabels,type CheckReport} from '../shared/restore-checks'
 import {engineName} from '../shared/engines'
 import type {FileOverview} from './server-files'
 import {isBackupPlanSource,scheduleCoverage} from './plan-connections'
@@ -46,7 +46,7 @@ export function Infrastructure({actor,servers,checks,data}:Props){
  }).sort((a,b)=>Number(!!b.reason)-Number(!!a.reason)||a.source.name.localeCompare(b.source.name))
  const visibleSources=sources.filter(s=>!issues||s.reason)
  const visibleHosts=hosts?.filter(h=>!issues||h.attention)
- const visibleChecks=report?.plans.filter(p=>!issues||!p.enabled||!p.artifactId||p.latest?.status!=='succeeded'||p.latest.artifactId!==p.artifactId)
+ const visibleChecks=report?.plans.filter(p=>!issues||p.blocked||!p.enabled||!p.artifactId||p.latest?.status!=='succeeded'||p.latest.artifactId!==p.artifactId)
  return <>
   <div className="ops-filter">
    <div className="activity-period" role="group" aria-label="Infrastructure filter">
@@ -82,14 +82,14 @@ export function Infrastructure({actor,servers,checks,data}:Props){
      <div className="dashboard-panel-footer"><Link to="/$section" params={{section:'servers'}}>Manage servers <ArrowUpRight size={13}/></Link></div>
     </section>}
     {checks&&<section className="panel">
-     <div className="dashboard-heading"><div><h2>PostgreSQL restore checks</h2>
+     <div className="dashboard-heading"><div><h2>Restore checks</h2>
       {report&&<p><span className={report.online?'ops-good':'ops-caution'}>Runner {report.online?'online':'offline'}</span> · {report.plans.filter(p=>p.enabled).length} scheduled</p>}
      </div><ShieldCheck size={17}/></div>
      {runs.error?<Retry reload={()=>void runs.refetch()}/>:!visibleChecks?<p className="ops-note">Reading checks…</p>:!visibleChecks.length?
-      <p className="ops-note">{report?.plans.length?'Every plan has a scheduled check and a passing result for its latest snapshot.':'No PostgreSQL plans.'}</p>:
+      <p className="ops-note">{report?.plans.length?'Every plan has a scheduled check and a passing result for its latest snapshot.':'No supported plans.'}</p>:
       visibleChecks.map(p=><Link key={p.planId} className="ops-row" to="/$section" params={{section:'recovery'}} hash={'check-'+p.planId}>
-       <div><strong>{p.name}</strong><small>{p.enabled?'Next check '+date(p.nextDue):'Not scheduled'}</small></div>
-       <div>{p.latest?<Badge status={p.latest.status}/>:'No check'}<small>{!p.artifactId?'No snapshot':!p.latest?.artifactId?'':p.latest.artifactId===p.artifactId?'Latest snapshot':'Earlier snapshot'}</small></div>
+       <div><strong>{p.name}</strong><small>{checkLabels[p.engine]} · {p.enabled?'Next check '+date(p.nextDue):'Not scheduled'}</small></div>
+       <div>{p.blocked?<span className="ops-caution">Blocked</span>:p.latest?<Badge status={p.latest.status}/>:'No check'}<small>{!p.artifactId?'No snapshot':!p.latest?.artifactId?'':p.latest.artifactId===p.artifactId?'Latest snapshot':'Earlier snapshot'}</small></div>
       </Link>)}
     </section>}
    </div>

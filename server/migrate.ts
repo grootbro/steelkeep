@@ -266,6 +266,17 @@ try {
       await sql`CREATE INDEX restore_check_proof ON restore_checks(artifact_id,finished_at DESC) WHERE status='succeeded'`.execute(trx)
       await sql`INSERT INTO steelkeep_migrations(version) VALUES(21)`.execute(trx)
     }
+    if(!versions.has(22)){
+      // Keep existing database FKs and PG checks intact. The archive queue has
+      // its own FKs. Both queues share the runner and transaction advisory lock.
+      await sql`SET LOCAL lock_timeout='3s'`.execute(trx)
+      await sql`ALTER TABLE restore_check_runner ADD COLUMN profiles text[] NOT NULL DEFAULT ARRAY['postgres:17','postgres:18']`.execute(trx)
+      await sql`CREATE TABLE archive_check_plans (LIKE restore_check_plans INCLUDING ALL,
+        FOREIGN KEY(plan_id) REFERENCES file_plans(id))`.execute(trx)
+      await sql`CREATE TABLE archive_checks (LIKE restore_checks INCLUDING ALL,
+        FOREIGN KEY(plan_id) REFERENCES file_plans(id), FOREIGN KEY(artifact_id) REFERENCES file_jobs(id))`.execute(trx)
+      await sql`INSERT INTO steelkeep_migrations(version) VALUES(22)`.execute(trx)
+    }
   })
   console.log('Steelkeep metadata schema ready')
 } finally { await db.destroy() }

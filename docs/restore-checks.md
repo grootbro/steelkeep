@@ -1,16 +1,22 @@
-# Scheduled PostgreSQL restore checks
+# Scheduled restore checks
 
-In **Recovery Center → PostgreSQL restore checks**, select a backup plan and choose **Run now** for a trial. Open **Edit schedule** to enable daily or weekly checks at a fixed UTC hour. A check uses the newest retained snapshot from that plan at queue time. Check the snapshot ID when a newer backup has since landed. A manual check leaves the next scheduled time unchanged. Pause prevents future occurrences and keeps the current check and its history.
+In **Recovery Center → restore checks**, select a backup plan and choose **Run now** for a trial. Open **Edit schedule** to enable daily or weekly checks at a fixed UTC hour. A check uses the newest retained snapshot from that plan at queue time. Check the snapshot ID when a newer backup has since landed. A manual check leaves the next scheduled time unchanged. Pause prevents future occurrences and keeps the current check and its history.
 
 ## What a successful check means
 
-1. Steelkeep reads the complete PostgreSQL archive from Drive or S3 and compares its size and SHA-256 with the recorded values.
-2. A matching PostgreSQL 17 or 18 server starts with no network, host mounts, external database connection or source credentials. An unprivileged database role restores the archive into an empty database inside that disposable container.
-3. Queries against the restored tables compare per-relation row counts and both order-independent row digest sums with the backup manifest. The result records the snapshot, time, SHA-256 and physical table and row counts. The runner removes its own isolated container after each check.
+Steelkeep pins the newest successful publication when the check enters the queue. It verifies the complete stored byte count and SHA-256 before restoring. A missing or incompatible copy cannot silently fall back to an older one. Open a result to see its snapshot ID, timing, digest and counts. A check proves only that snapshot. Newer backups need their own checks.
 
-These checks test database contents. Use a reviewed restore for schema, sequence, application startup and cutover testing. An isolated check is separate from a manual restore and from storage metadata checks. Existing notification channels receive the success or failure events they subscribe to.
+| Source | What is restored and compared |
+| --- | --- |
+| PostgreSQL 17, 18 | Custom dump, physical table counts and both row digest sums per relation |
+| MySQL 8.0, 8.4 | SQL dump, per-table row counts and data digests |
+| MongoDB 8.0 | Gzip archive, collection and index metadata, BSON document counts and digests |
+| Server folders | Single or multipart Drive archive, Restic repository read check, decrypted file extraction in a private directory |
+| Disk images | Drive archive, age decryption, zstd decompression and image verification in temporary files |
 
-This bounded profile accepts nonempty PostgreSQL custom dumps up to **256 MiB**, up to 500 populated or empty ordinary tables, and the supported pg_trgm extension profile. At least one ordinary table row is required. Large restored datasets can exceed the temporary database limit even if the compressed file fits. This limit applies only to isolated verification. Other backup and restore operations keep their existing limits.
+Database checks use a matching disposable container without external networking, host mounts or source credentials. They require a supported manifest, nonempty data and an archive at most **256 MiB**. A large dataset can exceed temporary capacity even if its dump fits. Archive checks run unprivileged on the host and accept up to **1 GiB** of encrypted input and **2 GiB** of expanded output. Keep the recovery key independently available for disaster recovery. These limits apply to checks only.
+
+A successful check does not test application startup, cutover or bootability. Use a separate recovery drill for those. Existing notification channels receive the success or failure events they subscribe to.
 
 ## Linux Docker host
 
@@ -21,16 +27,23 @@ From a matching release checkout, as an administrator on the Docker host:
 ```sh
 docker pull postgres:17-alpine
 docker pull postgres:18-alpine
+# Include only the engine versions you operate.
+docker pull mysql:8.0.46
+docker pull mysql:8.4
+docker pull mongo:8.0
 web=$(docker compose -f compose.selfhost.yaml ps -q web)
 test -n "$web" || exit 1
 install -d -m 0755 /opt/steelkeep-checks
 install -d -m 0700 /etc/steelkeep
-install -m 0644 scripts/postgres-sandbox.py scripts/steelkeep-restore-checks.py /opt/steelkeep-checks/
+install -m 0644 scripts/*-sandbox.py scripts/steelkeep-restore-checks.py scripts/steelkeep-file-worker.py scripts/steelkeep-image.py /opt/steelkeep-checks/
 umask 077
 cat >/etc/steelkeep/restore-checks.env <<CONF
 STEELKEEP_WEB_CONTAINER=$(docker inspect -f '{{.Name}}' "$web" | cut -c2-)
 STEELKEEP_POSTGRES_17=$(docker image inspect -f '{{.Id}}' postgres:17-alpine)
 STEELKEEP_POSTGRES_18=$(docker image inspect -f '{{.Id}}' postgres:18-alpine)
+STEELKEEP_MYSQL_80=$(docker image inspect -f '{{.Id}}' mysql:8.0.46)
+STEELKEEP_MYSQL_84=$(docker image inspect -f '{{.Id}}' mysql:8.4)
+STEELKEEP_MONGODB_80=$(docker image inspect -f '{{.Id}}' mongo:8.0)
 STEELKEEP_DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}')
 CONF
 install -m 0644 deploy/systemd/steelkeep-restore-checks.* /etc/systemd/system/
@@ -43,6 +56,18 @@ Check **Runner online** in Recovery Center. For troubleshooting use `journalctl 
 
 The timer polls about every 45 seconds. Only one sandbox runs at a time. Missed intervals collapse to one check. The runner marks a lost check failed after one hour on its next poll. A failed result never certifies the snapshot. The host needs at least 3 GiB available memory and 9 GiB free on the temporary and Docker filesystems. The sandbox uses one CPU, up to 1536 MiB memory and 1 GiB for database files. A private temporary file holds the downloaded archive while it is verified. Only stale containers matching the runner's own name and label are eligible for cleanup.
 
+## Server recovery keys
+
+Install Restic for folders, or age and zstd for disk images. Use trusted executables in `/opt/steelkeep-checks` or the system path. Create `/etc/steelkeep/archive-checks` as root with mode 0700. Make only the required keys visible to the service, preferably using a systemd read-only bind into that directory.
+
+- `<plan-id>.key` takes priority. Use the matching Restic password or age identity for the plan.
+- `<worker-id>.worker.key` is an optional Restic fallback only for plans sharing that worker’s password.
+- Each key must be a regular root-owned file, mode 0400 or 0600, without links. Never put keys in the web container, repository or API. An absent key blocks the check. An incorrect key fails the restore.
+
+If /tmp uses RAM, give the host service its own disk-backed temporary directory via systemd. Set `STEELKEEP_ARCHIVE_RESERVE_GIB` in the service environment to preserve a larger free-space floor for archive extraction (minimum 8 GiB). Scratch copies are released as each extraction stage finishes.
+
+The timer advertises available profiles every minute and serializes all engines. Each schedule is independent of backup creation. Spread weekly checks across quiet hours and review a manual trial before enabling them.
+
 ## Automation
 
 | REST | MCP | Required scope |
@@ -51,4 +76,4 @@ The timer polls about every 45 seconds. Only one sandbox runs at a time. Missed 
 | PATCH /api/v1/restore-checks/:id | update_restore_check | configure and restore:run |
 | POST /api/v1/restore-checks/:id/run | run_restore_check | restore:run |
 
-Use the **backup plan ID** as the path parameter or MCP `planId`. Read the check revision first. Supply `enabled`, `revision`, `frequency` (daily or weekly), `weekday` (Sunday = 0) and `hour` (0–23 UTC). For manual runs provide an `idempotencyKey` UUID and reuse it if the response is lost. The returned check ID acknowledges queueing. Look up its status in the report, which includes the newest result per plan and 50 recent checks.
+Use the **database or file plan ID** as the path parameter or MCP `planId`. Read the check revision, engine and any blocking reason first. In successful results, `tables` and `rows` represent collections and documents for MongoDB. For server archives `rows` counts recovered entries and `tables` is 1. Supply `enabled`, `revision`, `frequency` (daily or weekly), `weekday` (Sunday = 0) and `hour` (0–23 UTC). For manual runs provide an `idempotencyKey` UUID and reuse it if the response is lost. The returned check ID acknowledges queueing. Look up its status in the report, which includes the newest result per plan and 50 recent checks.

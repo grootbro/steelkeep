@@ -6,27 +6,33 @@ import {dashboardSummary} from '../server/dashboard-summary'
 import {createApp} from '../server/app'
 import {config} from '../server/config'
 import {connectDb} from '../server/db'
+import {recoveryCatalog} from '../server/recovery-catalog'
 import {Services} from '../server/services'
 import {claimCheck,finishCheck,listChecks,requestCheck,saveCheck} from '../server/restore-checks'
 
 const target=new URL(config.databaseUrl())
 if(process.env.STEELKEEP_GOOGLE_DRIVE_ACCEPTANCE!=='synthetic-ci'||target.hostname!=='127.0.0.1'||target.port!=='5432'||target.pathname!=='/steelkeep_drive_ci'||target.username!=='steelkeep_drive_ci'||target.search||target.hash)throw new Error('Restore check tests require the disposable loopback CI database.')
 
+async function prepare(db:Parameters<typeof listChecks>[0]){
+ for(const table of ['connections','plans','runs','artifacts','restore_check_plans','restore_checks','restore_check_runner',
+  'file_workers','file_plans','file_jobs','file_parts','archive_check_plans','archive_checks','notification_channels','notification_deliveries']){
+  await sql`CREATE TEMP TABLE ${sql.table(table)} (LIKE public.${sql.table(table)} INCLUDING ALL)`.execute(db)
+ }
+ await sql`CREATE TEMP TABLE audit_events(actor text,action text,subject_id uuid)`.execute(db)
+ await sql`INSERT INTO notification_channels(id,name,kind,config,secret,events,enabled) VALUES
+  (gen_random_uuid(),'Test','webhook','{}','fixture','{"failure":true,"success":true}',true)`.execute(db)
+}
+
 test('isolated checks are opt-in, serialized, artifact-specific, fenced and observable through REST/MCP',async()=>{
  const connection=connectDb()
  try{
   await connection.db.connection().execute(async db=>{
-   for(const table of ['connections','plans','runs','artifacts','restore_check_plans','restore_checks','restore_check_runner','notification_channels','notification_deliveries']){
-    await sql`CREATE TEMP TABLE ${sql.table(table)} (LIKE public.${sql.table(table)} INCLUDING ALL)`.execute(db)
-   }
-   await sql`CREATE TEMP TABLE audit_events(actor text,action text,subject_id uuid)`.execute(db)
-   await sql`INSERT INTO notification_channels(id,name,kind,config,secret,events,enabled) VALUES
-    (gen_random_uuid(),'Test','webhook','{}','fixture','{"failure":true,"success":true}',true)`.execute(db)
-   const a=randomUUID(),b=randomUUID(),other=randomUUID(),source=randomUUID(),mysql=randomUUID(),storage=randomUUID()
+   await prepare(db)
+   const a=randomUUID(),b=randomUUID(),other=randomUUID(),source=randomUUID(),sqlite=randomUUID(),storage=randomUUID()
    await sql`INSERT INTO connections(id,name,kind,config,secret) VALUES
-    (${source},'Source','postgres','{}','fixture'),(${storage},'Vault','s3','{}','fixture'),(${mysql},'Other','mysql','{}','fixture')`.execute(db)
+    (${source},'Source','postgres','{}','fixture'),(${storage},'Vault','s3','{}','fixture'),(${sqlite},'Other','sqlite','{}','fixture')`.execute(db)
    await sql`INSERT INTO plans(id,name,source_id,storage_id,timezone) VALUES
-    (${a},'A',${source},${storage},'UTC'),(${b},'B',${source},${storage},'UTC'),(${other},'Other',${mysql},${storage},'UTC')`.execute(db)
+    (${a},'A',${source},${storage},'UTC'),(${b},'B',${source},${storage},'UTC'),(${other},'Other',${sqlite},${storage},'UTC')`.execute(db)
    const settings={enabled:true,revision:0,frequency:'weekly' as const,weekday:2,hour:5}
    const proof={sha256:'a'.repeat(64),size:123,tables:2,rows:42}
    async function snapshot(plan:string,days:number){
@@ -126,6 +132,112 @@ test('isolated checks are opt-in, serialized, artifact-specific, fenced and obse
     const envelope=JSON.parse(body.startsWith('{')?body:body.split('\n').find(line=>line.startsWith('data:'))!.slice(5))
     expect(envelope.result.structuredContent.data).toEqual(data)
    }
+  })
+ }finally{await connection.db.destroy()}
+},20000)
+
+test('database and server checks share one runner, require matching profiles and prove exact published bytes',async()=>{
+ const connection=connectDb()
+ try{
+  await connection.db.connection().execute(async db=>{
+   await prepare(db)
+   const storage=randomUUID(),worker=randomUUID()
+   await sql`INSERT INTO connections(id,name,kind,config,secret) VALUES
+    (${storage},'Vault','google_drive_storage','{}','fixture')`.execute(db)
+   async function database(engine:'mysql'|'mongodb',version:string,digest:string){
+    const source=randomUUID(),planId=randomUUID(),run=randomUUID(),artifactId=randomUUID()
+    await sql`INSERT INTO connections(id,name,kind,config,secret) VALUES
+     (${source},${engine},${engine},'{}','fixture')`.execute(db)
+    await sql`INSERT INTO plans(id,name,source_id,storage_id,timezone)
+     VALUES(${planId},${engine},${source},${storage},'UTC')`.execute(db)
+    await sql`INSERT INTO runs(id,plan_id,type,status,idempotency_key,source_id,storage_id,artifact_id)
+     VALUES(${run},${planId},'backup','succeeded',${randomUUID()},${source},${storage},${artifactId})`.execute(db)
+    await sql`INSERT INTO artifacts(id,run_id,source_id,storage_id,object_key,size,sha256,engine,server_version,tool_version)
+     VALUES(${artifactId},${run},${source},${storage},${randomUUID()},123,${digest},${engine},${version},'fixture')`.execute(db)
+    return {planId,artifactId,engine,version,size:'123',sha256:digest,workerId:null}
+   }
+   const mysql=await database('mysql','8.4.5','a'.repeat(64)),mongo=await database('mongodb','8.0.4','b'.repeat(64))
+   const folder={planId:randomUUID(),artifactId:randomUUID(),engine:'restic-tar' as const,version:null,size:'234',sha256:'c'.repeat(64),workerId:worker}
+   const image={...folder,planId:randomUUID(),artifactId:randomUUID(),engine:'disk-image' as const,sha256:'d'.repeat(64)}
+   await sql`INSERT INTO file_workers(id,name,version) VALUES(${worker},'Host','2')`.execute(db)
+   await sql`INSERT INTO file_plans(id,name,worker_id,root,storage_id,timezone) VALUES
+    (${folder.planId},'Files',${worker},'docs',${storage},'UTC'),(${image.planId},'Disk',${worker},'disk',${storage},'UTC')`.execute(db)
+   await sql`INSERT INTO file_jobs(id,plan_id,request_key,status,finished_at,file_id,size,sha256,format,part_count,manifest_sha256) VALUES
+    (gen_random_uuid(),${folder.planId},'old','succeeded',now()-interval '1 day','synthetic-old',100,repeat('0',64),null,0,null),
+    (${folder.artifactId},${folder.planId},'new','succeeded',now(),'synthetic-folder',234,${folder.sha256},'restic-tar',1,repeat('e',64)),
+    (${image.artifactId},${image.planId},'disk','succeeded',now(),'synthetic-image',234,${image.sha256},'disk-image',1,repeat('f',64))`.execute(db)
+   const settings={enabled:true,revision:0,frequency:'daily' as const,weekday:0,hour:(new Date().getUTCHours()+2)%24}
+   const plan=async(id:string)=>(await listChecks(db)).plans.find(p=>p.planId===id)!
+   const partial=['mysql:8.0','mongodb:8.0','restic-tar','disk-image','worker:'+randomUUID(),'plan:'+randomUUID()]
+   expect(await claimCheck(db,partial)).toBeNull()
+   expect(await plan(mysql.planId)).toMatchObject({engine:'mysql',blocked:'SANDBOX_UNAVAILABLE'})
+   await expect(saveCheck(db,'test',mysql.planId,settings)).rejects.toMatchObject({code:'SANDBOX_UNAVAILABLE'})
+   await expect(requestCheck(db,'test',folder.planId,randomUUID())).rejects.toMatchObject({code:'ARCHIVE_KEY_REQUIRED'})
+   await sql`UPDATE artifacts SET server_version='7.0.4' WHERE id=${mongo.artifactId}`.execute(db)
+   await expect(saveCheck(db,'test',mongo.planId,settings)).rejects.toMatchObject({code:'VERSION_MISMATCH'})
+   await sql`UPDATE artifacts SET server_version=${mongo.version} WHERE id=${mongo.artifactId}`.execute(db)
+   const folders=[...partial,'mysql:8.4','worker:'+worker]
+   expect(await claimCheck(db,folders)).toBeNull()
+   expect(await plan(folder.planId)).toMatchObject({blocked:null,artifactId:folder.artifactId})
+   // A matching worker key admits Restic, never an age-encrypted disk image.
+   await expect(saveCheck(db,'test',image.planId,settings)).rejects.toMatchObject({code:'ARCHIVE_KEY_REQUIRED'})
+   const profiles=[...folders,'plan:'+image.planId]
+   expect(await claimCheck(db,profiles)).toBeNull()
+   const key=randomUUID(),manual=await requestCheck(db,'test',folder.planId,key)
+   expect(await requestCheck(db,'test',folder.planId,key)).toEqual(manual)
+   await expect(requestCheck(db,'test',mysql.planId,key)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'})
+   expect(await claimCheck(db,profiles)).toEqual({...folder,id:manual.id})
+   const queued=await requestCheck(db,'test',mysql.planId,randomUUID())
+   expect(await claimCheck(db,profiles)).toBeNull()
+   const proof={tables:1,rows:2,size:234,sha256:folder.sha256}
+   await finishCheck(db,manual.id,{...proof,sha256:image.sha256})
+   await finishCheck(db,manual.id,proof)
+   expect((await plan(folder.planId)).latest).toMatchObject({status:'failed',error:'CHECKSUM_MISMATCH',sha256:null})
+   expect(await claimCheck(db,profiles)).toEqual({...mysql,id:queued.id})
+   await finishCheck(db,queued.id,{...proof,sha256:mysql.sha256})
+   expect((await plan(mysql.planId)).latest).toMatchObject({status:'failed',error:'SIZE_MISMATCH',size:null})
+   expect((await recoveryCatalog(db)).rows.every(row=>row.automatedCheckAt===null)).toBe(true)
+
+   const targets=[mysql,mongo,folder,image]
+   for(const item of targets)await saveCheck(db,'test',item.planId,settings)
+   await sql`UPDATE restore_check_plans SET next_due=now()-interval '8 days'`.execute(db)
+   await sql`UPDATE archive_check_plans SET next_due=now()-interval '8 days'`.execute(db)
+   const remaining=new Set<string>(targets.map(item=>item.planId))
+   while(remaining.size){
+    const job=(await claimCheck(db,profiles))!
+    expect(remaining.delete(job.planId)).toBe(true)
+    expect(job).toEqual({...targets.find(item=>item.planId===job.planId)!,id:job.id})
+    expect(await claimCheck(db,profiles)).toBeNull()
+    await finishCheck(db,job.id,{...proof,size:Number(job.size),sha256:job.sha256})
+   }
+   expect(await claimCheck(db,profiles)).toBeNull()
+   const report=await listChecks(db)
+   expect(report.history).toHaveLength(6)
+   expect(report.plans.every(p=>p.enabled&&p.revision===1&&p.latest?.status==='succeeded'&&new Date(p.nextDue!).getUTCHours()===settings.hour)).toBe(true)
+   const verified=async()=>(await recoveryCatalog(db)).rows.filter(row=>row.automatedCheckAt).map(row=>row.id).sort()
+   expect(await verified()).toEqual(targets.map(t=>t.artifactId).sort())
+   await sql`UPDATE artifacts SET sha256=repeat('9',64) WHERE id=${mongo.artifactId}`.execute(db)
+   await sql`UPDATE file_jobs SET sha256=repeat('9',64) WHERE id=${folder.artifactId}`.execute(db)
+   expect(await verified()).toEqual([mysql.artifactId,image.artifactId].sort())
+
+   // A missing key after schedule creation must record a failed slot without a restore.
+   await sql`UPDATE archive_check_plans SET next_due=now()-interval '1 hour' WHERE plan_id=${image.planId}`.execute(db)
+   expect(await claimCheck(db,folders)).toBeNull()
+   expect((await plan(image.planId)).latest).toMatchObject({status:'failed',error:'ARCHIVE_KEY_REQUIRED',startedAt:null})
+   await sql`UPDATE archive_check_plans SET next_due=(SELECT due_at FROM archive_checks
+    WHERE plan_id=${image.planId} AND error_code='ARCHIVE_KEY_REQUIRED') WHERE plan_id=${image.planId}`.execute(db)
+   expect(await claimCheck(db,profiles)).toBeNull()
+   expect((await listChecks(db)).history).toHaveLength(7)
+   expect((await sql`SELECT 1 FROM notification_deliveries`.execute(db)).rows).toHaveLength(7)
+   // A manual request admitted before key removal must also fail at claim time.
+   const pending=await requestCheck(db,'test',image.planId,randomUUID())
+   expect(await claimCheck(db,folders)).toBeNull()
+   expect((await plan(image.planId)).latest).toMatchObject({id:pending.id,status:'failed',error:'ARCHIVE_KEY_REQUIRED',startedAt:null})
+   await sql`UPDATE file_jobs SET size=1073741825 WHERE id=${image.artifactId}`.execute(db)
+   await expect(requestCheck(db,'test',image.planId,randomUUID())).rejects.toMatchObject({code:'ARCHIVE_TOO_LARGE'})
+   await sql`UPDATE file_jobs SET manifest_sha256=NULL WHERE id=${folder.artifactId}`.execute(db)
+   expect(await plan(folder.planId)).toMatchObject({artifactId:folder.artifactId,blocked:'SNAPSHOT_UNAVAILABLE'})
+   await expect(requestCheck(db,'test',folder.planId,randomUUID())).rejects.toMatchObject({code:'SNAPSHOT_UNAVAILABLE'})
   })
  }finally{await connection.db.destroy()}
 },20000)

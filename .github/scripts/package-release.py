@@ -32,7 +32,8 @@ assert Path('dist/server/server.js').is_file() and Path('dist/client').is_dir()
 
 inputs = ['server', 'shared', 'package.json', 'bun.lock', 'scripts/setup-owner.ts',
           'scripts/steelkeep-owner-password', 'scripts/steelkeep-restore-checks.py',
-          'scripts/postgres-sandbox.py', 'scripts/steelkeep-capacity.py', 'deploy/systemd', 'THIRD-PARTY-NOTICES.md', 'LICENSE']
+          'scripts/postgres-sandbox.py', 'scripts/mysql-sandbox.py', 'scripts/mongodb-sandbox.py',
+          'scripts/server-archive-sandbox.py', 'scripts/steelkeep-file-worker.py', 'scripts/steelkeep-image.py', 'scripts/steelkeep-capacity.py', 'deploy/systemd', 'THIRD-PARTY-NOTICES.md', 'LICENSE']
 qualification = os.environ.get('STEELKEEP_QUALIFIED_UI_RUN_FILE')
 if qualification:
     run = json.loads(Path(qualification).read_text())

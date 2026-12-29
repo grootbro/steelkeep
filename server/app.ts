@@ -75,7 +75,7 @@ export function createApp(services:Services){
  })
  .use(googleDriveRoutes(services,authenticate))
  .get('/api/v1/restore-checks',()=>listChecks(services.db),{
-  beforeHandle:guard('read'),detail:{operationId:'listRestoreChecks',description:'PostgreSQL restore schedules, runner heartbeat and recent isolated checks.'}})
+  beforeHandle:guard('read'),detail:{operationId:'listRestoreChecks',description:'Database and server archive restore schedules, runner heartbeat and recent isolated checks.'}})
  .patch('/api/v1/restore-checks/:id',async({request,params,body})=>{
   const principal=await authenticate(request)
   authorize(principal,'configure')
@@ -83,13 +83,13 @@ export function createApp(services:Services){
   return saveCheck(services.db,principal.actor,params.id,body)
  },{params,body:t.Object({revision:t.Integer({minimum:0,maximum:2147483646}),enabled:t.Boolean(),
   frequency:t.UnionEnum(['daily','weekly']),weekday:t.Integer({minimum:0,maximum:6}),hour:t.Integer({minimum:0,maximum:23})},{additionalProperties:false}),
-  detail:{operationId:'updateRestoreCheck',description:'Configure an isolated PostgreSQL restore check for a backup plan. Times in UTC. Sunday is 0. Requires configure and restore:run.'}})
+  detail:{operationId:'updateRestoreCheck',description:'Configure an isolated database or server archive restore check for a backup plan. Times in UTC. Sunday is 0. Requires configure and restore:run.'}})
  .post('/api/v1/restore-checks/:id/run',async({request,params,body})=>{
   const principal=await authenticate(request)
   authorize(principal,'restore:run')
   return requestCheck(services.db,principal.actor,params.id,body.idempotencyKey)
  },{params,body:t.Object({idempotencyKey:t.String({format:'uuid'})},{additionalProperties:false}),
-  detail:{operationId:'runRestoreCheck',description:'Queue one isolated PostgreSQL restore check. Reuse the request UUID on retry.'}})
+  detail:{operationId:'runRestoreCheck',description:'Queue one isolated database or server archive restore check. Reuse the request UUID on retry.'}})
  .get('/api/v1/server-files/jobs/:id',async({request,params})=>files.job(await authenticate(request),params.id),{params,detail:{operationId:'getServerFileJob'}})
  .get('/api/v1/server-files',async({request})=>files.list(await authenticate(request)),{detail:{operationId:'listServerFiles'}})
  .post('/api/v1/server-files/workers',async({request,body})=>files.enroll(await authenticate(request),body.name),{

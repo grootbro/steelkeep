@@ -1,5 +1,5 @@
 [Unit]
-Description=Steelkeep isolated PostgreSQL restore check
+Description=Steelkeep isolated database and server archive restore checks
 After=docker.service
 Requires=docker.service
 
