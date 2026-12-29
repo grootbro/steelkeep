@@ -20,7 +20,7 @@ function workerCoverage(worker:Worker,plans:FilePlan[]){
   const reason=!worker.roots.includes(root)?'Unavailable':
    worker.discovery?.folders.some(f=>f.root===root&&f.kinds.includes('database'))?'Use database connection':
    !routes.length?'No plan':!routes.some(p=>p.enabled)?'Paused':
-   worker.version!=='2-image'&&!routes.some(p=>p.enabled&&p.cron)?'Manual only':null
+   !routes.some(p=>p.enabled&&p.cron)?'Manual only':null
   return {root,routes,reason}
  })
  const gaps=roots.filter(root=>root.reason!==null)
@@ -63,11 +63,11 @@ export function Infrastructure({actor,servers,checks,data}:Props){
      {files.error?<Retry reload={()=>void files.refetch()}/>:!visibleHosts?<p className="ops-note">Checking workers…</p>:
       !visibleHosts.length?<p className="ops-note">{hosts?.length?'No reported worker gaps.':'No active workers registered.'}</p>:
        visibleHosts.map(({worker,roots,gaps})=><details className="ops-worker" key={worker.id}>
-        <summary><span><strong>{worker.name}</strong><small>{roots.length} {worker.version==='2-image'?'disk sets':'folders'}{gaps.length?' · '+gaps.length+' to review':''}</small></span>
+        <summary><span><strong>{worker.name}</strong><small>{roots.length} {worker.version==='2-image'?'disk set':'folder'}{roots.length===1?'':'s'}{gaps.length?' · '+gaps.length+' to review':''}</small></span>
          <Badge status={worker.status}/><ChevronDown size={15}/></summary>
         <div className="ops-worker-body">
          <p>Last seen {date(worker.heartbeatAt)}</p>
-         {worker.discovery&&<p>{worker.discovery.containers} visible containers{worker.discovery.partial?' · Partial report':''}
+         {worker.discovery&&<p>{worker.discovery.containers} visible container{worker.discovery.containers===1?'':'s'}{worker.discovery.partial?' · Partial report':''}
           {worker.discovery.engines.length?' · '+worker.discovery.engines.map(k=>engineName(k)).join(', '):''} · {date(worker.discovery.observedAt)}</p>}
          {roots.map(({root,routes,reason})=><div key={root} className="ops-root">
           <strong>{root}</strong>{reason&&<span className="ops-caution">{reason}</span>}

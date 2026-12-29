@@ -85,7 +85,7 @@ export function RetentionPreviewResult({preview,unsaved=false,lockScopes,onLock}
       <dl><div><dt>Newest recorded as present</dt><dd>{drive.latestId?<code>{drive.latestId}</code>:'None'}</dd></div>
         <div><dt>Newest restore-tested copy</dt><dd>{drive.verifiedId?<code>{drive.verifiedId}</code>:'None'}</dd></div>
       </dl>
-      {drive.verifiedId?<p>Both recovery points stay protected. Sizes reflect recorded archives. This review does not check current Drive contents or change files.</p>
+      {drive.verifiedId?<p>{drive.latestId===drive.verifiedId?'The newest copy has passed a restore test and stays protected.':'Both recovery points stay protected.'} Sizes reflect recorded archives. This review does not check current Drive contents or change files.</p>
         :<p role="status">All snapshots stay protected. Validate a restore in Recovery Center before reviewing older copies.</p>}
     </div>}
     <dl className="retention-counts">

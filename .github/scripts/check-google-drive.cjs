@@ -218,6 +218,20 @@ async function captureDashboard({ browser, storageState }) {
       await page.goto('/overview',{waitUntil:'domcontentloaded'})
       await lower.getByRole('heading',{name:'Latest jobs',exact:true}).waitFor()
       await require('./check-recovery.cjs')({page, theme, directory})
+      await page.goto('/plans',{waitUntil:'domcontentloaded'})
+      const retention=page.locator('.plan-retention-details').filter({hasText:'Drive review only'}).first()
+      await retention.locator('summary').click({timeout:8000})
+      await retention.getByRole('button',{name:'Preview policy'}).click()
+      const preview=retention.getByRole('region',{name:'Drive retention preview'})
+      await preview.waitFor({timeout:8000})
+      assert.equal(await preview.locator('.retention-drive-proof code').count(),2)
+      assert.equal(await retention.locator('.retention-run').count(),0)
+      for(const width of [1440,390]){
+        await page.setViewportSize({width,height:960})
+        await preview.scrollIntoViewIfNeeded()
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Drive preview overflow at '+width)
+        await page.screenshot({path:directory+'/drive-review-'+width+'-'+theme+'.png',animations:'disabled'})
+      }
       assert.equal(errors.length, 0, 'The demo Dashboard must have no uncaught page errors.')
       captures.push({ theme, width: 1440, height })
     } finally { await context.close() }
