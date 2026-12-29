@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from unittest.mock import patch
 
 if sys.platform != 'linux' or os.getenv('STEELKEEP_ACCEPTANCE') != 'synthetic-mysql':
@@ -35,14 +36,17 @@ def run(dump, manifest, error=None, digest=None, size=None):
         assert not result.returncode and summary == dict(sha256=digest, size=len(dump), tables=2, rows=2), summary
 
 
+# Match server/engines/native.ts against synthetic InnoDB tables.
+DUMP = ['mysqldump', '--no-defaults', '--protocol=socket',
+        '--socket=/tmp/mysql.sock', '--user=skimport', '--single-transaction',
+        '--skip-lock-tables', '--skip-add-locks', '--skip-add-drop-table',
+        '--skip-triggers', '--skip-routines', '--skip-events', '--hex-blob',
+        '--quick', '--default-character-set=utf8mb4', '--no-tablespaces',
+        '--set-gtid-purged=OFF', '--column-statistics=0', sandbox.DB]
+
+
 def snapshot(cid):
-    # Same flags as server/engines/native.ts, against synthetic InnoDB tables.
-    return sandbox.docker('exec', cid, 'mysqldump', '--no-defaults', '--protocol=socket',
-                          '--socket=/tmp/mysql.sock', '--user=skimport', '--single-transaction',
-                          '--skip-lock-tables', '--skip-add-locks', '--skip-add-drop-table',
-                          '--skip-triggers', '--skip-routines', '--skip-events', '--hex-blob',
-                          '--quick', '--default-character-set=utf8mb4', '--no-tablespaces',
-                          '--set-gtid-purged=OFF', '--column-statistics=0', sandbox.DB)
+    return sandbox.docker('exec', cid, *DUMP)
 
 
 def digest_rows(rows):
@@ -100,11 +104,44 @@ run(dump, manifest)
 run(dump, manifest, 'CHECKSUM_MISMATCH', digest='0' * 64)
 run(dump, manifest, 'SIZE_MISMATCH', size=len(dump) - 1)
 run(dump, manifest, 'SIZE_MISMATCH', size=len(dump) + 1)
-run(dump, manifest, 'ARCHIVE_TOO_LARGE', size=257 * sandbox.base.MIB)
+# Large declarations still require their exact byte count.
+run(dump, manifest, 'SIZE_MISMATCH', size=257 * sandbox.base.MIB)
 run(b'not a MySQL backup', manifest, 'INVALID_ARCHIVE')
 run(dump, dict(manifest, engine='mariadb'), 'MANIFEST_MISMATCH')
 run(dump, dict(manifest, serverVersion='9.0.0'), 'VERSION_MISMATCH')
 run(empty, dict(manifest, data={}), 'NO_DATA')
 data['`items``list`']['hash_b'] = '0'
 run(dump, manifest, 'MANIFEST_MISMATCH')
+if os.environ.get('STEELKEEP_LARGE_RESTORE') == '1':
+    # mysqldump --hex-blob encodes each 512 KiB BLOB as 1 MiB of SQL text.
+    count = 260
+    payload = b'A' * (512 * 1024)
+    values = ','.join(f'({i},REPEAT(0x41,{len(payload)}))' for i in range(count))
+    sql = ('CREATE TABLE `bulk` (id INT PRIMARY KEY, content MEDIUMBLOB NOT NULL) ENGINE=InnoDB;'
+           'INSERT INTO `bulk` VALUES ' + values + ';')
+    records = ((str(i).encode(), payload) for i in range(count))
+    data = {'`bulk`': digest_rows(records)}
+    with tempfile.TemporaryFile() as stream:
+        sandbox.base.require_space(tempfile.gettempdir(), 600 * sandbox.base.MIB)
+        with sandbox.sandbox(args.image) as (cid, version):
+            sandbox.docker('exec', '-i', cid, *sandbox.IMPORT, payload=sql.encode(), timeout=120)
+            assert sandbox.verify(cid, data) == (1, count)
+            prefix = dict(format=1, engine='mysql', serverVersion=version, data=data)
+            stream.write(json.dumps(prefix).encode() + b'\n')
+            start = stream.tell()
+            stream.flush()
+            subprocess.run(['docker', 'exec', cid, *DUMP], stdout=stream, check=True, timeout=120)
+        size = stream.seek(0, os.SEEK_END) - start
+        assert size > 256 * sandbox.base.MIB
+        stream.seek(start)
+        digest = hashlib.sha256()
+        while block := stream.read(sandbox.base.MIB):
+            digest.update(block)
+        stream.seek(0)
+        cmd = [sys.executable, '-I', str(script), '--image', args.image, '--manifest-prefix',
+               '--sha256', digest.hexdigest(), '--size', str(size)]
+        result = subprocess.run(cmd, stdin=stream, capture_output=True, timeout=300)
+        assert result.returncode == 0 and result.stderr == b'', result.stdout
+        assert json.loads(result.stdout) == dict(sha256=digest.hexdigest(), size=size, tables=1, rows=count)
+        print('Large MySQL dump verified', size, 'bytes,', count, 'rows')
 print('MySQL 8 isolated restore passed. SHA-256, Unicode, binary data, NULL, identifiers and row digests checked.')

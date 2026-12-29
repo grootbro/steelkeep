@@ -88,7 +88,7 @@ test('isolated checks are opt-in, serialized, artifact-specific, fenced and obse
 
    const timed=(await requestCheck(db,'test',b,randomUUID())).id
    expect((await claimCheck(db))?.id).toBe(timed)
-   await sql`UPDATE restore_checks SET started_at=now()-interval '61 minutes' WHERE id=${timed}`.execute(db)
+   await sql`UPDATE restore_checks SET started_at=now()-interval '71 minutes' WHERE id=${timed}`.execute(db)
    expect(await claimCheck(db)).toBeNull()
    await finishCheck(db,timed,proof)
    expect((await listChecks(db)).plans[1].latest).toMatchObject({status:'failed',error:'RUNNER_TIMEOUT'})
@@ -234,7 +234,17 @@ test('database and server checks share one runner, require matching profiles and
    expect(await claimCheck(db,folders)).toBeNull()
    expect((await plan(image.planId)).latest).toMatchObject({id:pending.id,status:'failed',error:'ARCHIVE_KEY_REQUIRED',startedAt:null})
    await sql`UPDATE file_jobs SET size=1073741825 WHERE id=${image.artifactId}`.execute(db)
-   await expect(requestCheck(db,'test',image.planId,randomUUID())).rejects.toMatchObject({code:'ARCHIVE_TOO_LARGE'})
+   // Sizes above the previous caps reach the trusted runner. No files are
+   // created by this scheduler test, and resource failures cannot attest a copy.
+   await sql`UPDATE artifacts SET size=268435457 WHERE id=${mysql.artifactId}`.execute(db)
+   for(const [target,size] of [[image,'1073741825'],[mysql,'268435457']] as const){
+    expect((await plan(target.planId)).blocked).toBeNull()
+    const large=await requestCheck(db,'test',target.planId,randomUUID())
+    expect(await claimCheck(db,profiles)).toMatchObject({id:large.id,size})
+    await finishCheck(db,large.id,{error:'INSUFFICIENT_SPACE'})
+    expect((await plan(target.planId)).latest).toMatchObject({status:'failed',error:'INSUFFICIENT_SPACE',sha256:null})
+   }
+   expect(await verified()).toEqual([])
    await sql`UPDATE file_jobs SET manifest_sha256=NULL WHERE id=${folder.artifactId}`.execute(db)
    expect(await plan(folder.planId)).toMatchObject({artifactId:folder.artifactId,blocked:'SNAPSHOT_UNAVAILABLE'})
    await expect(requestCheck(db,'test',folder.planId,randomUUID())).rejects.toMatchObject({code:'SNAPSHOT_UNAVAILABLE'})

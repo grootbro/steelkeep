@@ -27,7 +27,9 @@ const errors:Record<string,string>={
  SIZE_MISMATCH:'The archive size differs from the backup record.',
  CHECKSUM_MISMATCH:'The downloaded archive failed SHA-256 verification.',
  DOWNLOAD_FAILED:'The archive could not be downloaded. Check storage access.',
- RESOURCE_LIMIT:'The isolated restore environment reached its resource limit.',
+ INSUFFICIENT_SPACE:'There is too little free space to preserve the runner’s disk reserve. Make room on the runner and retry.',
+ INSUFFICIENT_MEMORY:'The runner needs more available memory. Retry when host load is lower.',
+ RESOURCE_LIMIT:'The isolated restore ran out of resources. Check the runner’s free space and memory.',
  MANIFEST_MISMATCH:'The restored data differs from the backup manifest.',
  NO_DATA:'No restored data was available to verify.',
  VERSION_MISMATCH:'The checker needs a compatible engine version.',
@@ -36,7 +38,7 @@ const errors:Record<string,string>={
  RUNNER_TIMEOUT:'The runner stopped reporting before the check finished.',
  SANDBOX_TIMEOUT:'The isolated restore timed out.',
  SANDBOX_FAILED:'The isolated restore environment could not finish the check.',
- ARCHIVE_TOO_LARGE:'This archive exceeds the checker’s size limit.',
+ ARCHIVE_TOO_LARGE:'This earlier check exceeded the previous size limit. Run a new check.',
  RESTORE_FAILED:'The runner could not restore the archive.',
  VALIDATION_FAILED:'The restored data failed validation.'
 }
@@ -151,7 +153,7 @@ function PlanChecks({actor,canRun,canEdit,plan,report,select,reload,requested}:A
     setNotice('Check accepted · '+id.slice(0,8))
    }
   }catch(e){
-   if(!change&&e instanceof ApiError&&e.status===409&&['ARCHIVE_KEY_REQUIRED','SANDBOX_UNAVAILABLE','VERSION_MISMATCH','ARCHIVE_TOO_LARGE','CHECK_IN_PROGRESS','NO_SNAPSHOT','SNAPSHOT_UNAVAILABLE','CHECK_RUNNER_OFFLINE'].includes(e.code??''))clearPending()
+   if(!change&&e instanceof ApiError&&e.status===409&&['ARCHIVE_KEY_REQUIRED','SANDBOX_UNAVAILABLE','VERSION_MISMATCH','CHECK_IN_PROGRESS','NO_SNAPSHOT','SNAPSHOT_UNAVAILABLE','CHECK_RUNNER_OFFLINE'].includes(e.code??''))clearPending()
    setError(e instanceof Error?e.message:'Request failed. Review the latest status.')
   }finally{
    await reload()
@@ -160,7 +162,7 @@ function PlanChecks({actor,canRun,canEdit,plan,report,select,reload,requested}:A
  }
  return <>
   <div className="pg-intro">
-   <p><strong>{checkLabels[plan.engine]}</strong> · Verify SHA-256 for the latest snapshot. {description[plan.engine]}</p>
+   <p><strong>{checkLabels[plan.engine]}</strong> · Verify the latest snapshot’s SHA-256 and preserve the runner’s free space. {description[plan.engine]}</p>
    {plan.blocked&&<p className="pg-warning" role="status">{errors[plan.blocked]}</p>}
    {!report.online&&<p className="pg-warning">New checks need an online runner. {report.heartbeatAt&&<>Last contact <Time value={report.heartbeatAt}/></>}</p>}
   </div>

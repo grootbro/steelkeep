@@ -9,6 +9,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 from unittest.mock import patch
 
 if sys.platform != 'linux' or os.getenv('STEELKEEP_ACCEPTANCE') != 'synthetic-mongodb':
@@ -43,7 +44,7 @@ def check_cleanup():
 
     def fake(*cmd, **_):
         if cmd[0] == 'ps':
-            assert 'label=' + sandbox.LABEL in cmd
+            assert 'label=' + sandbox.base.LABEL in cmd
             return '\n'.join(ids).encode()
         if cmd[0] == 'inspect':
             cid = cmd[-1]
@@ -54,8 +55,8 @@ def check_cleanup():
             }]).encode()
         assert cmd[:2] == ('rm', '-fv')
         removed.append(cmd[-1])
-    with patch.object(sandbox, 'docker', fake):
-        assert sandbox.cleanup() == {'removed': 1}
+    with patch.object(sandbox.base, 'docker', fake):
+        assert sandbox.base.cleanup() == {'removed': 1}
     assert removed == [ids[0]]
 
 
@@ -113,7 +114,7 @@ check(dump, manifest)
 check(dump, manifest, 'CHECKSUM_MISMATCH', sha='0' * 64)
 check(dump, manifest, 'SIZE_MISMATCH', size=len(dump) + 1)
 check(dump, manifest, 'SIZE_MISMATCH', size=len(dump) - 1)
-check(dump, manifest, 'ARCHIVE_TOO_LARGE', size=257 * sandbox.MIB)
+check(dump, manifest, 'SIZE_MISMATCH', size=257 * sandbox.base.MIB)
 check(b'invalid archive', manifest, 'INVALID_ARCHIVE')
 check(dump, {**manifest, 'database': 'local'}, 'MANIFEST_MISMATCH')
 check(dump, {**manifest, 'serverVersion': '7.0.0'}, 'VERSION_MISMATCH')
@@ -121,4 +122,49 @@ check(dump, {**manifest, 'data': {}, 'objects': {}}, 'NO_DATA')
 check(dump, {**manifest, 'objects': dict(entries=schema(False), empty=schema(False))}, 'MANIFEST_MISMATCH')
 manifest['data']['entries']['bsonHashSquares'] = '0' * 64
 check(dump, manifest, 'MANIFEST_MISMATCH')
+if os.environ.get('STEELKEEP_LARGE_RESTORE') == '1':
+    # A single incompressible collection above the old archive limit. The
+    # verifier must read it back without making a second copy on /tmp.
+    with tempfile.TemporaryFile() as stream:
+        sandbox.base.require_space(tempfile.gettempdir(), 600 * sandbox.base.MIB)
+        with sandbox.sandbox(args.image) as cid:
+            sandbox.docker('exec', cid, *sandbox.SHELL, """
+                const random=require('crypto').randomBytes;
+                const collection=db.getSiblingDB('sk_fixture').bulk;
+                for(let i=0;i<264;i++) {
+                  collection.insertOne({_id:i, payload:BinData(0,random(1048576).toString('base64'))});
+                }
+                if(collection.countDocuments({}) !== 264) quit(1);
+            """, timeout=180)
+            source = ['docker', 'exec', cid, 'mongodump', '--db=sk_fixture', '--quiet']
+            with subprocess.Popen([*source, '--collection=bulk', '--out=-'], stdout=subprocess.PIPE) as proc:
+                digests = []
+                while header := proc.stdout.read(4):
+                    length, = struct.unpack('<i', header)
+                    assert 4 < length <= 16 * sandbox.base.MIB
+                    raw = header + proc.stdout.read(length - 4)
+                    assert len(raw) == length and raw[-1] == 0
+                    digests.append(int.from_bytes(hashlib.sha256(raw).digest(), 'big'))
+                assert proc.wait(timeout=60) == 0 and len(digests) == 264
+            entry = dict(documents='264', bsonHashSum='%064x' % (sum(digests) % 2**256),
+                         bsonHashSquares='%064x' % (sum(x*x for x in digests) % 2**256))
+            prefix = dict(format=1, engine='mongodb', serverVersion='8.0.0', database='sk_fixture',
+                          data=dict(bulk=entry), objects=dict(bulk=schema(False)))
+            stream.write(json.dumps(prefix).encode() + b'\n')
+            start = stream.tell()
+            stream.flush()
+            subprocess.run([*source, '--archive', '--gzip'], stdout=stream, check=True, timeout=180)
+        size = stream.seek(0, os.SEEK_END) - start
+        assert size > 256 * sandbox.base.MIB
+        stream.seek(start)
+        digest = hashlib.sha256()
+        while block := stream.read(sandbox.base.MIB):
+            digest.update(block)
+        stream.seek(0)
+        cmd = [sys.executable, '-I', str(script), '--image', args.image, '--manifest-prefix',
+               '--sha256', digest.hexdigest(), '--size', str(size)]
+        result = subprocess.run(cmd, stdin=stream, capture_output=True, timeout=300)
+        assert result.returncode == 0 and result.stderr == b'', result.stdout
+        assert json.loads(result.stdout) == dict(sha256=digest.hexdigest(), size=size, tables=1, rows=264)
+        print('Large MongoDB archive verified', size, 'bytes, 264 documents')
 print('MongoDB 8.0 synthetic restore passed. Archive SHA-256, raw BSON, compound index, empty collection and negative cases verified.')

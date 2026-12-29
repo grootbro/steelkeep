@@ -1,16 +1,22 @@
 #!/usr/bin/python3 -I
 """Run once per minute as a host timer. Only the operator selects local images."""
+import errno
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check_resources as capacity
+
 IMAGES = {
     'postgres:17': 'STEELKEEP_POSTGRES_17', 'postgres:18': 'STEELKEEP_POSTGRES_18',
     'mysql:8.0': 'STEELKEEP_MYSQL_80', 'mysql:8.4': 'STEELKEEP_MYSQL_84',
@@ -52,19 +58,40 @@ def control(*args, result=None):
                           check=True, capture_output=True, timeout=45).stdout
 
 
-def available():
-    mem = Path('/proc/meminfo').read_text()
-    return (int(re.search(r'MemAvailable:\s+(\d+) kB', mem)[1]) >= 3 * 1024**2 and
-            all(shutil.disk_usage(path).free >= 9 * 1024**3 for path in ('/tmp', os.getenv('STEELKEEP_DOCKER_ROOT', '/var/lib/docker'))))
+def preflight(engine, size):
+    if size <= 0:
+        return 'SIZE_MISMATCH'
+    if capacity.available_mib() < 3072:
+        return 'INSUFFICIENT_MEMORY'
+    try:
+        # Restic briefly holds the downloaded tar and the encrypted repository.
+        # The restored file tree is checked separately at each write.
+        needed = size * (2 if engine == 'restic-tar' else 1)
+        capacity.require_space('/tmp', needed + 8 * capacity.MIB)
+        if engine not in ('restic-tar', 'disk-image'):
+            capacity.require_space(os.getenv('STEELKEEP_DOCKER_ROOT', '/var/lib/docker'), 0)
+            capacity.db_budget_mib()
+    except OSError as error:
+        return 'INSUFFICIENT_MEMORY' if error.errno == errno.ENOMEM else 'INSUFFICIENT_SPACE'
+    return None
 
 
 def run(job):
-    if not available():
-        return {'error': 'RESOURCE_LIMIT'}
     engine = job['engine']
+    blocked = preflight(engine, int(job['size']))
+    if blocked:
+        return {'error': blocked}
+    # Also reclaim the verifier's directory if the child is terminated before
+    # its own cleanup. Keep the parent private and owned by the service.
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='steelkeep-check-') as scratch:
+        if engine in ('restic-tar', 'disk-image'):
+            nobody = pwd.getpwnam('nobody')
+            os.chown(scratch, nobody.pw_uid, nobody.pw_gid)
+        return verify(job, engine, scratch)
+
+
+def verify(job, engine, scratch):
     if engine in ('restic-tar', 'disk-image'):
-        if int(job['size']) > 1024**3:
-            return {'error':'ARCHIVE_TOO_LARGE'}
         args = SANDBOX['archive'] + ['--format', engine, '--plan-id', job['planId'], '--worker-id', job['workerId']]
     else:
         if not job.get('manifest'):
@@ -83,9 +110,11 @@ def run(job):
     with subprocess.Popen(WEB + ['stream', job['id']], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as source:
         try:
-            with subprocess.Popen(args, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as check:
+            env = dict(os.environ, TMPDIR=scratch, STEELKEEP_CHECK_SCRATCH=scratch)
+            with subprocess.Popen(args, stdin=source.stdout, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env=env) as check:
                 source.stdout.close()
-                deadline = time.monotonic() + 690
+                deadline = time.monotonic() + capacity.TIMEOUT + 30
                 try:
                     while True:
                         try:
@@ -102,7 +131,10 @@ def run(job):
                     if check.poll() is None:
                         check.kill()
                 result = json.loads(raw)
-                if result.get('error') == 'SANDBOX_UNAVAILABLE':
+                # Closing the read side early can also give the source a broken
+                # pipe. Preserve the specific verifier error in that case.
+                if result.get('error') in ('SANDBOX_UNAVAILABLE', 'INSUFFICIENT_SPACE',
+                                           'INSUFFICIENT_MEMORY', 'RESOURCE_LIMIT', 'SANDBOX_TIMEOUT'):
                     return result
                 if source.wait(timeout=15):
                     return {'error': 'DOWNLOAD_FAILED'}

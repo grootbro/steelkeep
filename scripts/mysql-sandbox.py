@@ -2,13 +2,11 @@
 """Consume a prefixed MySQL 8 dump and compare data in a disposable database."""
 import argparse
 from contextlib import contextmanager
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
 import secrets
-import shutil
 import signal
 import sys
 import tempfile
@@ -63,11 +61,15 @@ def sandbox(image):
     info = json.loads(docker('image', 'inspect', image, error='SANDBOX_UNAVAILABLE'))[0]
     require(set(info['Config'].get('Volumes') or {}) <= {'/var/lib/mysql'}, 'SANDBOX_UNAVAILABLE')
     name = base.PREFIX + secrets.token_hex(16)
+    # The data directory is charged against the same memory cgroup as mysqld.
+    # Reserve process and client space even when a dump expands on import.
+    memory = base.db_budget_mib()
+    require(memory >= 1024, 'RESOURCE_LIMIT')
     cid = docker('create', '--pull=never', '--name', name, '--label', base.LABEL,
                  '--network=none', '--read-only', '--user=mysql', '--cap-drop=ALL',
                  '--security-opt=no-new-privileges', '--no-healthcheck', '--log-driver=none',
-                 '--memory=1536m', '--memory-swap=1536m', '--cpus=1', '--pids-limit=128',
-                 '--ulimit', 'core=0:0', '--tmpfs', '/var/lib/mysql:rw,nosuid,nodev,noexec,mode=1777,size=1g',
+                 f'--memory={memory}m', f'--memory-swap={memory}m', '--cpus=1', '--pids-limit=128',
+                 '--ulimit', 'core=0:0', '--tmpfs', f'/var/lib/mysql:rw,nosuid,nodev,noexec,mode=1777,size={memory-512}m',
                  '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=128m',
                  '--entrypoint=/bin/sh', info['Id'], '-ecu', BOOT).decode().strip()
     require(re.fullmatch('[a-f0-9]{64}', cid), 'SANDBOX_FAILED')
@@ -90,21 +92,7 @@ def sandbox(image):
 
 
 def read_archive(stream, dump, size, digest):
-    require(isinstance(size, int) and size > 0, 'INVALID_ARCHIVE')
-    require(size <= base.MAX_BYTES, 'ARCHIVE_TOO_LARGE')
-    require(isinstance(digest, str) and re.fullmatch('[a-f0-9]{64}', digest), 'CHECKSUM_MISMATCH')
-    require(shutil.disk_usage(tempfile.gettempdir()).free >= 8192 * base.MIB + size, 'RESOURCE_LIMIT')
-    sha = hashlib.sha256()
-    remaining = size
-    while remaining:
-        block = stream.read(min(remaining, base.MIB))
-        require(block, 'SIZE_MISMATCH')
-        sha.update(block)
-        dump.write(block)
-        remaining -= len(block)
-    require(not stream.read(1), 'SIZE_MISMATCH')
-    require(sha.hexdigest() == digest, 'CHECKSUM_MISMATCH')
-    dump.seek(0)
+    base.stage_archive(stream, dump, size, digest)
     require(re.match(rb'-- MySQL dump [0-9.]+\s+Distrib 8\.', dump.readline(1024)), 'INVALID_ARCHIVE')
     dump.seek(0)
 
@@ -117,7 +105,7 @@ def identifier(raw):
 
 def query(cid, statement):
     return docker('exec', '-i', cid, *READ, payload=statement.encode(),
-                  timeout=250, error='VALIDATION_FAILED').splitlines()
+                  timeout=base.check_resources.TIMEOUT, error='VALIDATION_FAILED').splitlines()
 
 
 def verify(cid, expected):
@@ -181,7 +169,8 @@ def main():
         read_archive(sys.stdin.buffer, dump, args.size, args.sha256)
         with sandbox(args.image) as (cid, server):
             require(version(server) >= minor, 'VERSION_MISMATCH')
-            docker('exec', '-i', cid, *IMPORT, stdin=dump, timeout=300, error='RESTORE_FAILED')
+            docker('exec', '-i', cid, *IMPORT, stdin=dump, timeout=base.check_resources.TIMEOUT, error='RESTORE_FAILED')
+            dump.close()  # Release staging before the data scan.
             tables, rows = verify(cid, m['data'])
     return dict(sha256=args.sha256, size=args.size, tables=tables, rows=rows)
 
@@ -189,7 +178,7 @@ def main():
 if __name__ == '__main__':
     signal.signal(signal.SIGALRM, base.interrupted)
     signal.signal(signal.SIGTERM, base.interrupted)
-    signal.alarm(600)
+    signal.alarm(base.check_resources.TIMEOUT)
     try:
         print(json.dumps(main()))
     except (Exception, KeyboardInterrupt) as exc:
