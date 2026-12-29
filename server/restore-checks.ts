@@ -116,7 +116,11 @@ async function enqueue(db:DB,actor:string,planId:string,key:string|null,due:Date
   if(due)return null // An already pending check covers this tick.
   throw new AppError('CHECK_IN_PROGRESS','A restore check is already in progress for this plan.',409)
  }
- const error=!snapshot.id?'NO_SNAPSHOT':snapshot.availability==='present'?null:'SNAPSHOT_UNAVAILABLE'
+ // Serialize admission with manual deletion and retention reservations.
+ // Never substitute an older copy if the selected one was reserved while waiting.
+ const current=snapshot.id?await db.selectFrom('artifacts').select(['availability','deletion_state'])
+  .where('id','=',snapshot.id).forUpdate().executeTakeFirst():null
+ const error=!snapshot.id?'NO_SNAPSHOT':current?.deletion_state==='active'&&current.availability==='present'?null:'SNAPSHOT_UNAVAILABLE'
  if(error&&key)throw new AppError(error,'The latest PostgreSQL snapshot is not available. Check the backup first.',409)
  const id=randomUUID()
  const inserted=await sql`INSERT INTO restore_checks(id,plan_id,artifact_id,actor,request_key,due_at,status,error_code,finished_at)

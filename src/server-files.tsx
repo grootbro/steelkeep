@@ -15,7 +15,7 @@ type Worker={id:string;name:string;roots:string[];status:'online'|'offline'|'rev
 type OpenConnection=(kind:Connection['kind'],choice?:FolderChoice)=>void
 type FilePlan={id:string;name:string;workerId:string;root:string;storageId:string;cron:string|null;timezone:string;enabled:boolean;nextDue:string|null;latest?:FileJob|null;active?:FileJob|null}
 type FileJob={id:string;format:'restic-tar'|'disk-image'|null;manifestSha256:string|null;partCount:number;uploadedBytes:number;planId:string;status:'queued'|'running'|'uploading'|'succeeded'|'failed'|'interrupted'|'skipped';createdAt:string;finishedAt:string|null;dueAt:string|null;sha256:string|null;size:number|null;fileId:string|null;errorCode:string|null}
-type FileOverview={owner:boolean;workers:Worker[];plans:FilePlan[];jobs:FileJob[]}
+export type FileOverview={owner:boolean;workers:Worker[];plans:FilePlan[];jobs:FileJob[]}
 type Editor={kind:'worker'}|{kind:'plan';plan?:FilePlan;choice?:FolderChoice&{storageId?:string}}|{kind:'archive';job:FileJob}
 const base='/server-files',guide='https://github.com/grootbro/steelkeep/blob/main/docs/server-file-recovery.md'
 const imageGuide='https://github.com/grootbro/steelkeep/blob/main/docs/disk-images.md'
@@ -53,7 +53,7 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,
     refetchInterval:q=>outsideWindow&&!q.state.error&&q.state.data&&active(q.state.data)?3000:false,
   })
   const pinned=outsideWindow&&!detail.error?detail.data:undefined
-  const target=data?.plans.some(plan=>'plan-'+plan.id===hash)||data?.jobs.some(job=>'server-job-'+job.id===hash)||pinned?hash:null
+  const target=data?.workers.some(worker=>'worker-'+worker.id===hash)||data?.plans.some(plan=>'plan-'+plan.id===hash)||data?.jobs.some(job=>'server-job-'+job.id===hash)||pinned?hash:null
   useEffect(()=>{
     if(!target)return
     const frame=requestAnimationFrame(()=>document.getElementById(target)?.scrollIntoView({block:'center'}))
@@ -131,7 +131,7 @@ export function ServerFiles({actor,connections,canConfigure,canRun,onConnection,
         <div className="actions"><Guide/><Guide image/>{owner&&<button className="primary small" onClick={()=>setEditor({kind:'worker'})}><Plus size={14}/>Add worker</button>}</div>
       </div>
       {!workers.length?<Empty compact icon={<Server size={22}/>} heading="Connect a Linux server">{owner?'Add a worker and select approved folders or read-only disk snapshots. The worker connects over HTTPS.':'An installation owner can enroll a worker to back up server files.'}</Empty>:
-      <ul className="sf-list">{workers.map(worker=><li key={worker.id} className="sf-worker">
+      <ul className="sf-list">{workers.map(worker=><li key={worker.id} id={'worker-'+worker.id} className="sf-worker">
         <div className="sf-name"><span className="connection-icon violet"><Server size={18}/></span><div><strong>{worker.name}</strong><small>{imageWorker(worker)?'Disk images':worker.version?'Folders · v'+worker.version:'Awaiting setup'} · {worker.id.slice(0,8)}</small></div></div>
         <div><Badge status={worker.status}/><small>{worker.heartbeatAt?'Last seen '+date(worker.heartbeatAt):'No heartbeat received'}</small></div>
         <div className="sf-roots">{worker.roots.length?worker.roots.map(root=>{

@@ -166,6 +166,35 @@ async function captureDashboard({ browser, storageState }) {
         await page.locator('.dashboard-chart-day').nth(days-1).waitFor({state:'attached'})
         assert.equal(await page.locator('.dashboard-chart-day').count(),days)
       }
+      const views=page.getByRole('navigation',{name:'Dashboard views'})
+      const capacity=await page.request.get('/api/v1/storage/capacity')
+      assert.ok(capacity.ok())
+      const report=await capacity.json()
+      assert.equal(report.status,'warning')
+      assert.equal(report.volumes.length,2)
+      assert.ok(report.volumes[0].daysUntilMinimum>1 && report.volumes[0].daysUntilMinimum<2)
+      await recovery.getByRole('link',{name:'Open restore check for Billing database'}).waitFor({state:'attached'})
+      for(const [label,slug] of [['Storage','storage'],['Infrastructure','infrastructure']]){
+        await views.getByRole('link',{name:new RegExp(label)}).click()
+        if(slug==='storage'){
+          const disks=page.getByRole('group',{name:'Select volume'})
+          await disks.getByRole('button',{name:/System/}).waitFor({timeout:8000})
+          await page.getByLabel('Staging size (GiB)').fill('8')
+          await page.locator('#ops-preflight-result').filter({hasText:'short of reserve'}).waitFor()
+          await disks.getByRole('button',{name:/Docker/}).click()
+          await page.locator('#ops-preflight-result').filter({hasText:'above reserve'}).waitFor()
+          await disks.getByRole('button',{name:/System/}).click()
+        }else await page.getByText('Production Linux',{exact:true}).first().waitFor({timeout:8000})
+        for(const [width,height] of [[390,844],[1440,980]]){
+          await page.setViewportSize({width,height})
+          await page.evaluate(()=>document.fonts.ready)
+          assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),slug+' dashboard overflow at '+width)
+          await page.screenshot({path:directory+'/'+slug+'-'+width+'-'+theme+'.png',animations:'disabled'})
+        }
+        await page.setViewportSize({width:390,height:844})
+      }
+      await views.getByRole('link',{name:'Overview',exact:true}).click()
+      await recovery.waitFor()
       const opener=page.getByRole('button',{name:'Open navigation'})
       await opener.click()
       const drawer=page.getByRole('dialog',{name:'Workspace menu'})
@@ -189,6 +218,20 @@ async function captureDashboard({ browser, storageState }) {
       await page.goto('/overview',{waitUntil:'domcontentloaded'})
       await lower.getByRole('heading',{name:'Latest jobs',exact:true}).waitFor()
       await require('./check-recovery.cjs')({page, theme, directory})
+      await page.goto('/plans',{waitUntil:'domcontentloaded'})
+      const retention=page.locator('.plan-retention-details').filter({hasText:'Drive review only'}).first()
+      await retention.locator('summary').click({timeout:8000})
+      await retention.getByRole('button',{name:'Preview policy'}).click()
+      const preview=retention.getByRole('region',{name:'Drive retention preview'})
+      await preview.waitFor({timeout:8000})
+      assert.equal(await preview.locator('.retention-drive-proof code').count(),2)
+      assert.equal(await retention.locator('.retention-run').count(),0)
+      for(const width of [1440,390]){
+        await page.setViewportSize({width,height:960})
+        await preview.scrollIntoViewIfNeeded()
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Drive preview overflow at '+width)
+        await page.screenshot({path:directory+'/drive-review-'+width+'-'+theme+'.png',animations:'disabled'})
+      }
       assert.equal(errors.length, 0, 'The demo Dashboard must have no uncaught page errors.')
       captures.push({ theme, width: 1440, height })
     } finally { await context.close() }

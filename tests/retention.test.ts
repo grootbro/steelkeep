@@ -1,8 +1,30 @@
 import {test,expect} from 'bun:test'
-import {retentionPolicy,selectRetention,type RetentionRow} from '../server/retention-policy'
+import {retentionPolicy,selectRetention,selectDriveReview,type RetentionRow} from '../server/retention-policy'
 
 const row=(id:string,created:string,extra:Partial<RetentionRow>={}):RetentionRow=>({id,created_at:new Date(created),size:'10',retention_locked:false,deletion_state:'active',availability:'present',pin:null,...extra})
 const now=new Date('2026-10-31T10:00:00Z'),cutoff=new Date('2026-10-17T10:00:00Z')
+
+test('Drive review keeps the latest present and latest restore-tested copy without consuming an extra keep slot',()=>{
+ const snapshots=[row('old','2026-09-01',{verified:true}),row('locked','2026-09-03',{retention_locked:true}),
+  row('new','2026-10-01'),row('proof','2026-09-30',{verified:true}),row('pending','2026-09-02',{pin:'restore_active'})]
+ for(const policy of [{mode:'gfs' as const,keepDaily:1,keepWeekly:0,keepMonthly:0},{mode:'days' as const,days:14}]){
+  const result=selectDriveReview(snapshots,policy,now,'UTC',cutoff)
+  expect(result.driveReview).toEqual({verifiedId:'proof',latestId:'new'})
+  expect(result.candidates.map(r=>r.id)).toEqual(['old'])
+  expect(result.bytes).toBe('10')
+  expect(result.protectedRows).toContainEqual({id:'proof',reason:'last_verified'})
+  expect(result.kept+result.candidates.length+result.protectedRows.length).toBe(snapshots.length)
+ }
+})
+test('Drive review requires retained proof for the exact plan and refuses missing or reserved proof',()=>{
+ for(const state of [{availability:'missing'},{availability:'changed'},{deletion_state:'held'},{deletion_state:'queued'}]){
+  const result=selectDriveReview([row('new','2026-10-31'),row('proof','2026-10-10',{verified:true,...state}),row('old','2026-10-01')],{mode:'days',days:14},now,'UTC',cutoff)
+  expect(result.driveReview).toEqual({latestId:'new',verifiedId:null})
+  expect(result.protectedRows).toContainEqual({id:'old',reason:'verification_required'})
+  expect(result.candidates).toEqual([])
+  expect(result.bytes).toBe('0')
+ }
+})
 
 test('unavailable snapshots never displace the last available snapshot, including at execution time',()=>{
  const policy={mode:'gfs' as const,keepDaily:1,keepWeekly:0,keepMonthly:0}

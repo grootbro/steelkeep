@@ -1,6 +1,8 @@
 import {expect,test} from 'bun:test'
 import {randomUUID} from 'node:crypto'
 import {sql} from 'kysely'
+import {dashboardRecovery} from '../server/dashboard-recovery'
+import {dashboardSummary} from '../server/dashboard-summary'
 import {createApp} from '../server/app'
 import {config} from '../server/config'
 import {connectDb} from '../server/db'
@@ -68,6 +70,16 @@ test('isolated checks are opt-in, serialized, artifact-specific, fenced and obse
    expect((await listChecks(db)).plans[1].latest).toMatchObject({status:'failed',error:'CHECKSUM_MISMATCH',sha256:null})
    expect((await sql`SELECT 1 FROM notification_deliveries`.execute(db)).rows.length).toBe(2)
 
+   const evidence=async()=> (await dashboardRecovery(db,0)).rows.find(item=>item.sourceId===source)!
+   // The newest snapshot belongs to a second plan. Its failed check must not
+   // inherit the successful check from the first plan on this same source.
+   expect(await evidence()).toMatchObject({backup:{artifactId:second},verifiedRestore:{kind:'check',planId:a,jobId:claimed!.id,artifactId:newest}})
+   expect((await dashboardSummary(db)).storageSummary.verified).toBe(1)
+   await sql`UPDATE artifacts SET sha256=repeat('b',64) WHERE id=${newest}`.execute(db)
+   expect((await evidence()).verifiedRestore).toBeNull()
+   expect((await dashboardSummary(db)).storageSummary.verified).toBe(0)
+   await sql`UPDATE artifacts SET sha256=${proof.sha256} WHERE id=${newest}`.execute(db)
+
    const timed=(await requestCheck(db,'test',b,randomUUID())).id
    expect((await claimCheck(db))?.id).toBe(timed)
    await sql`UPDATE restore_checks SET started_at=now()-interval '61 minutes' WHERE id=${timed}`.execute(db)
@@ -81,6 +93,9 @@ test('isolated checks are opt-in, serialized, artifact-specific, fenced and obse
    await sql`UPDATE restore_check_plans SET next_due=now()-interval '5 minutes'`.execute(db)
    expect(await claimCheck(db)).toBeNull()
    expect((await listChecks(db)).plans[0].latest).toMatchObject({artifactId:newest,error:'SNAPSHOT_UNAVAILABLE'})
+   expect((await evidence()).verifiedRestore).toBeNull()
+   expect((await dashboardSummary(db)).storageSummary.verified).toBe(0)
+   await sql`UPDATE artifacts SET availability='present' WHERE id=${newest}`.execute(db)
    await sql`UPDATE restore_check_runner SET heartbeat_at=now()-interval '5 minutes'`.execute(db)
    expect(await saveCheck(db,'test',a,{...settings,enabled:false,revision:1})).toEqual({ok:true})
    expect(await requestCheck(db,'test',b,key)).toEqual(manual)
@@ -97,6 +112,20 @@ test('isolated checks are opt-in, serialized, artifact-specific, fenced and obse
    const text=await response.text()
    const result=JSON.parse(text.startsWith('{')?text:text.split('\n').find(line=>line.startsWith('data:'))!.slice(5))
    expect(result.result.structuredContent.data).toEqual(final)
+   for(const [path,name] of [['storage/capacity','get_host_capacity'],['dashboard/recovery','get_recovery_evidence']]){
+    const endpoint='http://localhost/api/v1/'+path
+    expect((await app.handle(new Request(endpoint))).status).toBe(401)
+    const rest=await app.handle(new Request(endpoint,{headers}))
+    expect(rest.status).toBe(200)
+    const data=await rest.json()
+    if(name==='get_host_capacity')expect(data).toMatchObject({status:'unconfigured',volumes:[]})
+    else expect(data).toMatchObject({rows:expect.arrayContaining([expect.objectContaining({verifiedRestore:expect.objectContaining({kind:'check',planId:a,artifactId:newest})})])})
+    const reply=await app.handle(new Request('http://localhost/mcp',{method:'POST',headers:{...headers,'content-type':'application/json',accept:'application/json, text/event-stream'},
+     body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name,arguments:{}}})}))
+    const body=await reply.text()
+    const envelope=JSON.parse(body.startsWith('{')?body:body.split('\n').find(line=>line.startsWith('data:'))!.slice(5))
+    expect(envelope.result.structuredContent.data).toEqual(data)
+   }
   })
  }finally{await connection.db.destroy()}
 },20000)

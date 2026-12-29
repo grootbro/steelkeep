@@ -71,6 +71,7 @@ jobs:
       - run: bun run typecheck
       - run: bun run typecheck:acceptance
       - run: bun run test
+      - run: python3 -I tests/host-capacity.py
       - name: Use Ubuntu package sources on the disposable runner
         run: |
           if test -s /etc/apt/sources.list.d/ubuntu.sources; then
@@ -120,7 +121,7 @@ jobs:
           head -c 32 /dev/urandom > "$STEELKEEP_KEY_FILE"
           openssl rand -hex 32 > "$STEELKEEP_TOKEN_FILE"
       - run: bun server/migrate.ts
-      - run: bun test tests/google-drive.integration.test.ts tests/worker-recovery.integration.test.ts tests/schedule-alerts.integration.test.ts tests/worker-probes.integration.test.ts tests/server-files.integration.test.ts tests/schedule-health.integration.test.ts tests/recovery-catalog.integration.test.ts tests/restore-checks.integration.test.ts tests/reset-owner.integration.test.ts
+      - run: bun test tests/google-drive.integration.test.ts tests/worker-recovery.integration.test.ts tests/schedule-alerts.integration.test.ts tests/worker-probes.integration.test.ts tests/server-files.integration.test.ts tests/schedule-health.integration.test.ts tests/recovery-catalog.integration.test.ts tests/restore-checks.integration.test.ts tests/drive-retention.integration.test.ts tests/reset-owner.integration.test.ts
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.drive_ui_only }}
       - run: bun run build
       - name: Use Ubuntu package sources on the disposable runner
@@ -130,6 +131,20 @@ jobs:
           fi
       - name: Install isolated browser
         run: ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Seed two synthetic host volumes for the compiled dashboard
+        run: |
+          sudo install -d -o "$(id -u)" -m 0755 /run/steelkeep-capacity
+          python3 -I - <<'PY'
+          import json,time
+          from pathlib import Path
+          g=2**30
+          t=int(time.time())
+          volumes=[]
+          for device,role,total,free,floor in [(1,"root",240,25,24),(2,"docker",196,54,20)]:
+              points=[[t-hour*3600,free*g+hour*(g//32)] for hour in range(72,-1,-1)]
+              volumes.append(dict(device=device,roles=[role],totalBytes=total*g,availableBytes=free*g,minimumBytes=floor*g,samples=points))
+          Path("/run/steelkeep-capacity/report.json").write_text(json.dumps(dict(sampledAt=t,volumes=volumes,diagnostics=dict(journal=g,logs=g//2))))
+          PY
       - name: Check native Drive interface
         id: drive-ui
         env:

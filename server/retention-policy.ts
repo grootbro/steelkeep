@@ -2,8 +2,8 @@ import {AppError} from './security'
 
 // Locked or reserved snapshots never fill keep slots. See THIRD-PARTY-NOTICES.md.
 export type RetentionPolicy={mode:'keep_all'}|{mode:'days';days:number}|{mode:'gfs';keepDaily:number;keepWeekly:number;keepMonthly:number}
-export type RetentionProtection='locked'|'restore_review'|'restore_active'|'restore_uncertain'|'deletion_reserved'|'availability_unconfirmed'|'last_available'
-export type RetentionRow={id:string;created_at:Date;size:string;retention_locked:boolean;deletion_state:string;availability:string;pin:RetentionProtection|null}
+export type RetentionProtection='locked'|'restore_review'|'restore_active'|'restore_uncertain'|'deletion_reserved'|'availability_unconfirmed'|'last_available'|'last_verified'|'verification_required'
+export type RetentionRow={id:string;created_at:Date;size:string;retention_locked:boolean;deletion_state:string;availability:string;pin:RetentionProtection|null;verified?:boolean}
 export const retentionScanLimit=10000,retentionBatchLimit=20
 export function retentionPolicy(value:unknown):RetentionPolicy{
  const p=value as Record<string,unknown>|null
@@ -45,4 +45,19 @@ export function selectRetention(rows:RetentionRow[],policy:RetentionPolicy,now:D
  if(survivorId&&!kept.size)protectedRows.push({id:survivorId,reason:'last_available'})
  const candidates=eligible.filter(row=>row.id!==survivorId&&!kept.has(row.id)).map(row=>({id:row.id,createdAt:row.created_at.toISOString(),size:row.size,reason:policy.mode==='days'?'expired_days' as const:'outside_gfs' as const}))
  return {candidates,protectedRows,survivorId,kept:kept.size,bytes:candidates.reduce((sum,row)=>sum+BigInt(row.size),0n).toString()}
+}
+
+// Review only. A validated older copy may be the only proven recovery point.
+// Apply this protection after the calendar tiers so it cannot consume a keep slot.
+export function selectDriveReview(rows:RetentionRow[],policy:RetentionPolicy,now:Date,timezone:string,cutoff:Date){
+ const selected=selectRetention(rows,policy,now,timezone,cutoff)
+ const present=rows.filter(row=>row.availability==='present'&&row.deletion_state==='active')
+   .sort((a,b)=>b.created_at.getTime()-a.created_at.getTime()||b.id.localeCompare(a.id))
+ const latestId=present[0]?.id??null,verifiedId=present.find(row=>row.verified===true)?.id??null
+ const candidates=selected.candidates.filter(row=>{
+  if(verifiedId&&row.id!==verifiedId&&row.id!==latestId)return true
+  selected.protectedRows.push({id:row.id,reason:!verifiedId?'verification_required':row.id===verifiedId?'last_verified':'last_available'})
+  return false
+ })
+ return {...selected,candidates,bytes:candidates.reduce((sum,row)=>sum+BigInt(row.size),0n).toString(),driveReview:{verifiedId,latestId}}
 }
