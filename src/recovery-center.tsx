@@ -56,7 +56,7 @@ export function RecoveryCenter({actor,canRestore,canConfigure,onRestore,onJob,on
     !data?<p className="panel-empty" role="status">Loading recovery points…</p>:!data.rows.length?
      <Empty icon={<History size={22}/>} heading={kind||text||day||offset||source?'No matching copies':'No recovery points yet'} action={kind||text||day||offset||source?<button className="secondary" onClick={reset}>Show all copies</button>:undefined}>Retained snapshots and completed server archives appear here.</Empty>:
      <>
-      {excluded>0&&<p className="rc-scope"><HardDrive size={14} aria-hidden="true"/>{excluded} server {excluded===1?'archive requires':'archives require'} offline verification. {eligible.length?'Excluded from this check.':'Open an archive for instructions.'}</p>}
+      {excluded>0&&<p className="rc-scope"><HardDrive size={14} aria-hidden="true"/>{excluded} server {excluded===1?'archive':'archives'} outside the storage check. Use Restore checks to verify the latest copy.</p>}
       <div className="rc-grid rc-head" aria-hidden="true"><span>Source</span><span>Saved · UTC</span><span>Storage</span><span>Size</span><span>Availability</span><span>Restore evidence</span><span/></div>
       {data.rows.map(point=>{
        const Icon=types[point.kind][1]

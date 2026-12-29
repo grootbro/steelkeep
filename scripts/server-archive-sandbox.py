@@ -37,6 +37,7 @@ image = module('steelkeep-image')
 # Bound expanded output as well as compressed input. The worker and image
 # extractors also check remaining disk space and read back every restored file.
 worker.LIMIT = image.MAX = 2 * GIB
+worker.RESERVE = image.RESERVE = max(8, int(os.getenv('STEELKEEP_ARCHIVE_RESERVE_GIB', '8'))) * GIB
 
 
 class Failure(Exception):
@@ -87,7 +88,7 @@ def credential(directory, plan, worker_id, kind):
 
 
 def require_space(work, amount):
-    require(shutil.disk_usage(work).free >= 8 * GIB + amount, 'RESOURCE_LIMIT')
+    require(shutil.disk_usage(work).free >= worker.RESERVE + amount, 'RESOURCE_LIMIT')
 
 
 def environment(work):
@@ -97,6 +98,7 @@ def environment(work):
 def restore_folder(archive, work, fd):
     with archive.open('rb') as stream:
         worker.unpack(stream, work, repository=True)
+    archive.unlink()  # Only the downloaded, already hashed scratch copy.
     # Do not place the key on disk or expose it to the web process. Only
     # the short-lived local decoder receives the anonymous file descriptor.
     def restic(*args, output=None):
@@ -122,6 +124,8 @@ def restore_folder(archive, work, fd):
     restic('check', '--read-data')
     with tempfile.TemporaryFile(dir=work) as clear:
         restic('dump', 'latest', 'files.tar', output=clear)
+        # Avoid retaining a second copy of the repository while extracting.
+        shutil.rmtree(work / 'repository')
         size = os.fstat(clear.fileno()).st_size
         require(0 < size <= worker.LIMIT, 'RESOURCE_LIMIT')
         require_space(work, size + worker.HEADROOM)

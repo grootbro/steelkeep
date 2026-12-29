@@ -64,6 +64,8 @@ Install Restic for folders, or age and zstd for disk images. Use trusted executa
 - `<worker-id>.worker.key` is an optional Restic fallback only for plans sharing that worker’s password.
 - Each key must be a regular root-owned file, mode 0400 or 0600, without links. Never put keys in the web container, repository or API. An absent key blocks the check. An incorrect key fails the restore.
 
+If /tmp uses RAM, give the host service its own disk-backed temporary directory via systemd. Set `STEELKEEP_ARCHIVE_RESERVE_GIB` in the service environment to preserve a larger free-space floor for archive extraction (minimum 8 GiB). Scratch copies are released as each extraction stage finishes.
+
 The timer advertises available profiles every minute and serializes all engines. Each schedule is independent of backup creation. Spread weekly checks across quiet hours and review a manual trial before enabling them.
 
 ## Automation
