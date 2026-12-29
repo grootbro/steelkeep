@@ -75,9 +75,13 @@ export async function recoveryCatalog(db:Kysely<Schema>,query:z.infer<typeof rec
     SELECT to_char(max(r.finished_at) AT TIME ZONE 'UTC',${utc}) FROM runs r
     WHERE r.artifact_id=visible.id AND r.source_id=visible.source_id AND ${verifiedRestore}
    ) END AS "verifiedRestoreAt",
-   CASE WHEN kind='database' AND engine='postgres' THEN (
+   CASE WHEN kind='database' AND engine IN ('postgres','mongodb','mysql') THEN (
     SELECT to_char(max(c.finished_at) AT TIME ZONE 'UTC',${utc}) FROM (${verifiedChecks}) c
     WHERE c.artifact_id=visible.id AND c.source_id=visible.source_id
+   ) WHEN kind IN ('folder','image') THEN (
+    SELECT to_char(max(c.finished_at) AT TIME ZONE 'UTC',${utc}) FROM archive_checks c
+    WHERE c.artifact_id=visible.id AND c.plan_id=visible.source_id AND c.status='succeeded'
+      AND c.sha256=visible.sha256 AND c.size=visible.size AND c.rows>0 AND c.tables>0
    ) END AS "automatedCheckAt",
    to_char(created_at AT TIME ZONE 'UTC',${utc}) AS "createdAt",size,sha256,availability,
    to_char(checked_at AT TIME ZONE 'UTC',${utc}) AS "checkedAt",

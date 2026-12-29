@@ -1,3 +1,6 @@
+export const checkLabels={postgres:'PostgreSQL',mysql:'MySQL',mongodb:'MongoDB','restic-tar':'Server folders','disk-image':'Disk images'} as const
+export type CheckEngine=keyof typeof checkLabels
+export type CheckBlock='ARCHIVE_KEY_REQUIRED'|'SANDBOX_UNAVAILABLE'|'VERSION_MISMATCH'|'ARCHIVE_TOO_LARGE'|'SNAPSHOT_UNAVAILABLE'
 export type CheckSettings={enabled:boolean;revision:number;frequency:'daily'|'weekly';weekday:number;hour:number}
 export type CheckResult={sha256:string;size:number;tables:number;rows:number}|{error:string}
 export type CheckJob={
@@ -6,7 +9,7 @@ export type CheckJob={
  sha256:string|null;size:string|null;tables:number|null;rows:number|null
 }
 export type CheckPlan=CheckSettings & {
- planId:string;name:string;sourceName:string;nextDue:string|null
+ engine:CheckEngine;blocked:CheckBlock|null;planId:string;name:string;sourceName:string;nextDue:string|null
  artifactId:string|null;artifactAt:string|null;latest:CheckJob|null
 }
 export type CheckReport={online:boolean;heartbeatAt:string|null;plans:CheckPlan[];history:CheckJob[]}

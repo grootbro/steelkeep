@@ -75,7 +75,7 @@ export function createApp(services:Services){
  })
  .use(googleDriveRoutes(services,authenticate))
  .get('/api/v1/restore-checks',()=>listChecks(services.db),{
-  beforeHandle:guard('read'),detail:{operationId:'listRestoreChecks',description:'PostgreSQL restore schedules, runner heartbeat and recent isolated checks.'}})
+  beforeHandle:guard('read'),detail:{operationId:'listRestoreChecks',description:'Database and server archive restore schedules, runner heartbeat and recent isolated checks.'}})
  .patch('/api/v1/restore-checks/:id',async({request,params,body})=>{
   const principal=await authenticate(request)
   authorize(principal,'configure')
@@ -83,7 +83,7 @@ export function createApp(services:Services){
   return saveCheck(services.db,principal.actor,params.id,body)
  },{params,body:t.Object({revision:t.Integer({minimum:0,maximum:2147483646}),enabled:t.Boolean(),
   frequency:t.UnionEnum(['daily','weekly']),weekday:t.Integer({minimum:0,maximum:6}),hour:t.Integer({minimum:0,maximum:23})},{additionalProperties:false}),
-  detail:{operationId:'updateRestoreCheck',description:'Configure an isolated PostgreSQL restore check for a backup plan. Times in UTC. Sunday is 0. Requires configure and restore:run.'}})
+  detail:{operationId:'updateRestoreCheck',description:'Configure an isolated database or server archive restore check for a backup plan. Times in UTC. Sunday is 0. Requires configure and restore:run.'}})
  .post('/api/v1/restore-checks/:id/run',async({request,params,body})=>{
   const principal=await authenticate(request)
   authorize(principal,'restore:run')

@@ -24,7 +24,7 @@ test('isolated checks are opt-in, serialized, artifact-specific, fenced and obse
     (gen_random_uuid(),'Test','webhook','{}','fixture','{"failure":true,"success":true}',true)`.execute(db)
    const a=randomUUID(),b=randomUUID(),other=randomUUID(),source=randomUUID(),mysql=randomUUID(),storage=randomUUID()
    await sql`INSERT INTO connections(id,name,kind,config,secret) VALUES
-    (${source},'Source','postgres','{}','fixture'),(${storage},'Vault','s3','{}','fixture'),(${mysql},'Other','mysql','{}','fixture')`.execute(db)
+    (${source},'Source','postgres','{}','fixture'),(${storage},'Vault','s3','{}','fixture'),(${mysql},'Other','sqlite','{}','fixture')`.execute(db)
    await sql`INSERT INTO plans(id,name,source_id,storage_id,timezone) VALUES
     (${a},'A',${source},${storage},'UTC'),(${b},'B',${source},${storage},'UTC'),(${other},'Other',${mysql},${storage},'UTC')`.execute(db)
    const settings={enabled:true,revision:0,frequency:'weekly' as const,weekday:2,hour:5}

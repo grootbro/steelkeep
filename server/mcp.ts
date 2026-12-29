@@ -57,7 +57,7 @@ export function mcpHandler(services:Services,principal:Principal){
   const nativeObservation=wrapped(z.object({operationId:id,kind:z.enum(['backup','restore']),status:z.string(),terminal:z.boolean()}))
   const read={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}
   const command={readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true}
-  server.registerTool('list_restore_checks',{description:'Read PostgreSQL check schedules, runner availability and results for specific snapshots.',inputSchema:z.strictObject({}),annotations:read},
+  server.registerTool('list_restore_checks',{description:'Read database and server archive check schedules, runner availability and results for specific snapshots.',inputSchema:z.strictObject({}),annotations:read},
    async()=>call('read',()=>listChecks(services.db)))
   server.registerTool('update_restore_check',{description:'Schedule or pause isolated PostgreSQL checks. Use the plan revision from list_restore_checks. UTC, Sunday=0. Requires configure and restore:run.',
    inputSchema:z.strictObject({planId:z.uuid(),revision:z.number().int().min(0).max(2147483646),enabled:z.boolean(),frequency:z.enum(['daily','weekly']),weekday:z.number().int().min(0).max(6),hour:z.number().int().min(0).max(23)}),annotations:command},
@@ -65,7 +65,7 @@ export function mcpHandler(services:Services,principal:Principal){
     authorize(principal,'restore:run')
     return saveCheck(services.db,principal.actor,planId,settings)
    }))
-  server.registerTool('run_restore_check',{description:'Queue an isolated restore of a PostgreSQL backup. Reuse the UUID on retry. Read list_restore_checks for completion.',
+  server.registerTool('run_restore_check',{description:'Queue an isolated restore of a database or server archive backup. Reuse the UUID on retry. Read list_restore_checks for completion.',
    inputSchema:z.strictObject({planId:z.uuid(),idempotencyKey:z.uuid()}),annotations:command},
    async input=>call('restore:run',()=>requestCheck(services.db,principal.actor,input.planId,input.idempotencyKey)))
   const files=new ServerFiles(services.db)

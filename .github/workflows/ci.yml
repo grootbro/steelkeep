@@ -52,6 +52,25 @@ jobs:
           docker pull postgres:${{ matrix.pg }}-alpine
           STEELKEEP_ACCEPTANCE=synthetic-postgres python3 -I tests/postgres-sandbox.py --image postgres:${{ matrix.pg }}-alpine
 
+  engine-checks:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { engine: mysql, image: 'mysql:8.0.46' }
+          - { engine: mysql, image: 'mysql:8.4' }
+          - { engine: mongodb, image: 'mongo:8.0' }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          docker pull "${{ matrix.image }}"
+          STEELKEEP_ACCEPTANCE=synthetic-${{ matrix.engine }} python3 -I tests/${{ matrix.engine }}-sandbox.py --image "${{ matrix.image }}"
+
   postgres-native:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.postgres_native_only }}
     uses: ./.github/workflows/postgres-native.yml
@@ -85,6 +104,7 @@ jobs:
           STEELKEEP_ACCEPTANCE=synthetic-restic python3 tests/assemble.py
           STEELKEEP_ACCEPTANCE=synthetic-restic python3 tests/file-worker.py
           STEELKEEP_ACCEPTANCE=synthetic-restic python3 tests/file-discovery.py
+          STEELKEEP_ACCEPTANCE=synthetic-restic python3 -I tests/server-archive-sandbox.py
 
   google-drive:
     if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.release_only && !inputs.source_only && !inputs.postgres_native_only) }}
@@ -121,7 +141,7 @@ jobs:
           head -c 32 /dev/urandom > "$STEELKEEP_KEY_FILE"
           openssl rand -hex 32 > "$STEELKEEP_TOKEN_FILE"
       - run: bun server/migrate.ts
-      - run: bun test tests/google-drive.integration.test.ts tests/worker-recovery.integration.test.ts tests/schedule-alerts.integration.test.ts tests/worker-probes.integration.test.ts tests/server-files.integration.test.ts tests/schedule-health.integration.test.ts tests/recovery-catalog.integration.test.ts tests/restore-checks.integration.test.ts tests/drive-retention.integration.test.ts tests/reset-owner.integration.test.ts
+      - run: bun test tests/google-drive.integration.test.ts tests/worker-recovery.integration.test.ts tests/schedule-alerts.integration.test.ts tests/worker-probes.integration.test.ts tests/server-files.integration.test.ts tests/schedule-health.integration.test.ts tests/recovery-catalog.integration.test.ts tests/restore-checks.integration.test.ts tests/drive-retention.integration.test.ts tests/archive-check-stream.integration.test.ts tests/reset-owner.integration.test.ts
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.drive_ui_only }}
       - run: bun run build
       - name: Use Ubuntu package sources on the disposable runner
