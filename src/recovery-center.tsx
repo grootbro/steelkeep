@@ -69,7 +69,7 @@ export function RecoveryCenter({actor,canRestore,canConfigure,onRestore,onJob,on
          <Badge status={point.availability??'unknown'}/>
          <small>{checked?<time dateTime={checked} title={utc(checked)+' UTC'}>Checked {shortUTC(checked)}</time>:'No separate check'}</small>
         </>}</span>
-        <span className="rc-proof">{archived(point)?'Offline check':<>
+        <span className="rc-proof">{archived(point)&&!point.automatedCheckAt?'Not checked':<>
          {point.verifiedRestoreAt&&<><span><Check size={13} aria-hidden="true"/>Verified restore</span><time dateTime={point.verifiedRestoreAt} title={utc(point.verifiedRestoreAt)+' UTC'}>{shortUTC(point.verifiedRestoreAt)}</time></>}
          {point.automatedCheckAt&&<><span><Check size={13} aria-hidden="true"/>Isolated check</span><time dateTime={point.automatedCheckAt} title={utc(point.automatedCheckAt)+' UTC'}>{shortUTC(point.automatedCheckAt)}</time></>}
          {!point.verifiedRestoreAt&&!point.automatedCheckAt&&'No verified restore'}
@@ -88,7 +88,7 @@ export function RecoveryCenter({actor,canRestore,canConfigure,onRestore,onJob,on
   </section>
   {batch&&<CheckPage points={batch} onChanged={onChanged} close={()=>setBatch(null)}/>}
   {selected&&<Modal title={archived(selected)?'Recover on another server':'Review recovery point'} onClose={()=>setSelected(null)}>
-    <PointDetails point={data?.rows.find(row=>row.id===selected.id&&row.kind===selected.kind)??selected} actor={actor} canRestore={canRestore} onChanged={onChanged} onJob={id=>{setSelected(null);onJob(id)}} onRestore={a=>{setSelected(null);onRestore(a)}} onHistory={()=>{reset();setSource(selected);setSelected(null)}}/>
+    <PointDetails close={()=>setSelected(null)} point={data?.rows.find(row=>row.id===selected.id&&row.kind===selected.kind)??selected} actor={actor} canRestore={canRestore} onChanged={onChanged} onJob={id=>{setSelected(null);onJob(id)}} onRestore={a=>{setSelected(null);onRestore(a)}} onHistory={()=>{reset();setSource(selected);setSelected(null)}}/>
   </Modal>}
  </>
 }
@@ -135,7 +135,7 @@ function CheckPage({points,onChanged,close}:{points:Point[];onChanged:()=>void;c
  </Modal>
 }
 
-function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory,onJob}:{onJob:(id:string)=>void;point:Point;actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onChanged:()=>void;onHistory:()=>void}){
+function PointDetails({point:p,close,actor,canRestore,onRestore,onChanged,onHistory,onJob}:{close:()=>void;onJob:(id:string)=>void;point:Point;actor:string;canRestore:boolean;onRestore:(a:Artifact)=>void;onChanged:()=>void;onHistory:()=>void}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState<ArtifactCheck>()
  const snapshot=useQuery({queryKey:['artifact',actor,p.id],queryFn:()=>api<Artifact>('/backups/'+p.id),enabled:!archived(p),retry:false})
  async function check(){
@@ -152,7 +152,7 @@ function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory,on
   <div className="rc-hash"><span>Archive SHA-256</span><code>{p.sha256}</code>
    {p.manifestSha256&&<><span>Manifest SHA-256 · {p.partCount} parts</span><code>{p.manifestSha256}</code></>}
   </div>
-  {archived(p)?<ServerRecovery point={p}/>:<>
+  {archived(p)?<ServerRecovery point={p} close={close}/>:<>
    {snapshot.error?<p className="form-error" role="alert">{snapshot.error.message}</p>:!a?<p role="status">Loading snapshot…</p>:<>
     <p>Recorded availability · <strong>{a.availability}</strong>{a.checked_at?' · '+date(a.checked_at):' · No check recorded'}</p>
     <section className="rc-evidence" aria-label="Recovery evidence">
@@ -176,7 +176,7 @@ function PointDetails({point:p,actor,canRestore,onRestore,onChanged,onHistory,on
  </div>
 }
 
-function ServerRecovery({point:p}:{point:Point}){
+function ServerRecovery({point:p,close}:{point:Point;close:()=>void}){
  const image=p.kind==='image',multi=p.partCount>0
  const [remote,setRemote]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState('')
  const command='python3 -I steelkeep-'+p.id+'.py --input '+(multi?'manifest.json':'archive.tar')+(multi?(remote?' --remote drive:backups':' --parts ./parts'):'')+' --key '+(image?'./identity.txt':'./password')+' --target ./recovered'
@@ -184,6 +184,10 @@ function ServerRecovery({point:p}:{point:Point}){
   try{(await import('./recovery-kit')).recoveryKit(p);setError('')}catch(e){setError((e as Error).message)}
  }
  return <>
+  {p.automatedCheckAt&&<section className="rc-evidence" aria-label="Recovery evidence">
+   <div><span>Isolated check passed</span><time dateTime={p.automatedCheckAt}>{utc(p.automatedCheckAt)} UTC</time></div>
+  </section>}
+  <Link className="rc-history" to="/$section" params={{section:'recovery'}} hash={'check-'+p.sourceId} onClick={close}>Restore checks for this plan<ChevronRight size={14}/></Link>
   <Link className="rc-history" to="/$section" params={{section:'servers'}} hash={'plan-'+p.sourceId}>View server plan<ChevronRight size={14}/></Link>
   <p>Published means the upload completed. Check that the archive and all its parts are still available in Drive.</p>
   <ol>

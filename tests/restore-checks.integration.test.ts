@@ -157,8 +157,8 @@ test('database and server checks share one runner, require matching profiles and
     return {planId,artifactId,engine,version,size:'123',sha256:digest,workerId:null}
    }
    const mysql=await database('mysql','8.4.5','a'.repeat(64)),mongo=await database('mongodb','8.0.4','b'.repeat(64))
-   const folder={planId:randomUUID(),artifactId:randomUUID(),engine:'restic-tar',version:null,size:'234',sha256:'c'.repeat(64),workerId:worker}
-   const image={...folder,planId:randomUUID(),artifactId:randomUUID(),engine:'disk-image',sha256:'d'.repeat(64)}
+   const folder={planId:randomUUID(),artifactId:randomUUID(),engine:'restic-tar' as const,version:null,size:'234',sha256:'c'.repeat(64),workerId:worker}
+   const image={...folder,planId:randomUUID(),artifactId:randomUUID(),engine:'disk-image' as const,sha256:'d'.repeat(64)}
    await sql`INSERT INTO file_workers(id,name,version) VALUES(${worker},'Host','2')`.execute(db)
    await sql`INSERT INTO file_plans(id,name,worker_id,root,storage_id,timezone) VALUES
     (${folder.planId},'Files',${worker},'docs',${storage},'UTC'),(${image.planId},'Disk',${worker},'disk',${storage},'UTC')`.execute(db)
@@ -206,7 +206,7 @@ test('database and server checks share one runner, require matching profiles and
    while(remaining.size){
     const job=(await claimCheck(db,profiles))!
     expect(remaining.delete(job.planId)).toBe(true)
-    expect(job).toEqual({...targets.find(item=>item.planId===job.planId),id:job.id})
+    expect(job).toEqual({...targets.find(item=>item.planId===job.planId)!,id:job.id})
     expect(await claimCheck(db,profiles)).toBeNull()
     await finishCheck(db,job.id,{...proof,size:Number(job.size),sha256:job.sha256})
    }
