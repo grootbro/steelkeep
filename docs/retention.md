@@ -10,7 +10,15 @@ Policies:
 
 For automatic S3 cleanup, only snapshots recorded as present can satisfy retention tiers. Unconfirmed objects are protected. Even when all retention windows have expired, Steelkeep keeps at least one eligible copy and checks the surviving object's metadata before deleting another. A failed check blocks that deletion. Google Drive automatic deletion remains disabled.
 
-Locked snapshots, live unconsumed restore reviews, active restores and uncertain restore reservations are excluded. A validated successful restore no longer pins its source archive forever; its target reservation remains intact. Queued, deleting and uncertain cleanup reservations prevent new restore reviews and starts. Snapshot history remains as a tombstone after confirmed absence.
+Locked snapshots, live unconsumed restore reviews, active restores, queued or running PostgreSQL restore checks and uncertain restore reservations are excluded. A validated successful restore no longer pins its source archive forever. Its target reservation remains intact. Queued, deleting and uncertain cleanup reservations prevent new restore reviews and starts. Snapshot history remains as a tombstone after confirmed absence.
+
+## Google Drive review
+
+Open **Backup plans → Snapshot retention**, choose a period or tiers, then **Preview policy**. The review uses recorded metadata from that plan. It shows archive bytes and the newest snapshot recorded as present alongside the newest present copy with a validated restore or matching PostgreSQL restore check. Both stay protected. With no retained proof, the review lists no candidates. **Lock against cleanup** excludes a selected snapshot from future reviews. Recalculate after locking.
+
+**Save review policy** keeps cleanup disabled. REST and MCP return the same evidence in `driveReview.latestId` and `driveReview.verifiedId` from `preview_retention`. A null ID means no matching copy was found. The preview does not contact Drive, reserve space, or authorize removal. Locks apply only within Steelkeep. An archive and its separate `.recovery.json` descriptor must stay together. Steelkeep never trashes either file through retention. This review covers snapshot plans only. Server folders and disk images use a separate archive format.
+
+## Permissions and execution
 
 Saving policies requires both `configure` and `backup:delete`. Running cleanup, granting a snapshot lock and retrying a held cleanup require `backup:delete`. Existing stored browser/agent grants are not upgraded by migration; sign in again for new owner permissions or explicitly issue an appropriately scoped agent token. Legacy file-based grants cannot acquire deletion permission.
 

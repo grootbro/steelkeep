@@ -179,7 +179,10 @@ async function captureDashboard({ browser, storageState }) {
         if(slug==='storage'){
           const disks=page.getByRole('group',{name:'Select volume'})
           await disks.getByRole('button',{name:/System/}).waitFor({timeout:8000})
+          await page.getByLabel('Staging size (GiB)').fill('8')
+          await page.locator('#ops-preflight-result').filter({hasText:'short of reserve'}).waitFor()
           await disks.getByRole('button',{name:/Docker/}).click()
+          await page.locator('#ops-preflight-result').filter({hasText:'above reserve'}).waitFor()
           await disks.getByRole('button',{name:/System/}).click()
         }else await page.getByText('Production Linux',{exact:true}).first().waitFor({timeout:8000})
         for(const [width,height] of [[390,844],[1440,980]]){
