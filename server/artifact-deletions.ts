@@ -36,7 +36,8 @@ export async function deletionProtection(db:Kysely<Schema>,artifact:Artifact,sou
  if(!includeReserved&&artifact.deletion_state!=='active')return 'deletion_reserved'
  const pins=await sql<{review:boolean;active:boolean;uncertain:boolean}>`SELECT
  EXISTS(SELECT 1 FROM restore_intents WHERE artifact_id=${artifact.id}::uuid AND consumed_run_id IS NULL AND expires_at>clock_timestamp()) AS review,
- EXISTS(SELECT 1 FROM runs WHERE artifact_id=${artifact.id}::uuid AND type='restore' AND status IN ('queued','running','cancelling')) AS active,
+ EXISTS(SELECT 1 FROM runs WHERE artifact_id=${artifact.id}::uuid AND type='restore' AND status IN ('queued','running','cancelling')) OR
+ EXISTS(SELECT 1 FROM restore_checks WHERE artifact_id=${artifact.id}::uuid AND status IN ('queued','running')) AS active,
  EXISTS(SELECT 1 FROM target_blocks b JOIN runs r ON r.id=b.run_id WHERE r.artifact_id=${artifact.id}::uuid AND NOT(r.status='succeeded' AND coalesce(r.validation->>'passed'='true',false) AND coalesce(r.validation->>'status'='passed',false))) AS uncertain`.execute(db)
  if(pins.rows[0].review)return 'restore_review'
  if(pins.rows[0].active)return 'restore_active'

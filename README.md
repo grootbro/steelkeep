@@ -127,6 +127,12 @@ Try this with a small PostgreSQL database and a separate empty target on the sam
 
 [See a PostgreSQL → Drive → PostgreSQL recovery test](docs/google-drive.md#postgresql-recovery-proof) with independent checks of the archive, rows, constraints, indexes and sequences.
 
+## Infrastructure and storage
+
+Open **Dashboard → Infrastructure** to find a disconnected worker, a folder without a plan or a source that only gets manual backups. Select **Review gaps** to focus on work that needs attention.
+
+**Dashboard → Storage** separates recorded backup sizes from measured free space. [Install the optional Linux collector](docs/host-capacity.md) to see disk reserves, trends and cleanup suggestions. The same measurements are available through `GET /api/v1/storage/capacity` and the read-only MCP tool `get_host_capacity`.
+
 ## Recovery Center
 
 **Can you still restore last night's PostgreSQL backup?** Open **PostgreSQL restore checks** to run a check now or schedule it daily or weekly. Steelkeep verifies the entire archive, restores it in a disposable database and compares the restored rows with the backup manifest. [Install the isolated runner and review its limits](docs/restore-checks.md).
@@ -148,7 +154,7 @@ If a restore stops after writes may have started, Steelkeep keeps the destinatio
 
 **Missed runs** · Server folder failures and skipped schedules share the same delivery history as database jobs. Enable automatic delivery and failure alerts in **Configuration → Notifications**. [Notification channels](docs/notifications.md) include email, Telegram, Slack, Discord and webhooks.
 
-**Retention** · Keep everything by default, or preview [retention policies](docs/retention.md) on supported S3-compatible storage. Steelkeep does not automatically prune Drive archives.
+**Retention** · Keep everything by default, or preview [retention policies](docs/retention.md) on supported S3-compatible storage. For Google Drive, review the estimated savings and protected snapshots before deciding what to keep. Drive previews never delete files.
 
 ## Database profiles
 

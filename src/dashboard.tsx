@@ -1,6 +1,6 @@
 import {useState} from 'react'
 import {Activity,Archive,ArrowRight,CheckCircle2,Clock,Database,FileText,HardDrive,TriangleAlert,Plus,ShieldCheck} from 'lucide-react'
-import {Link} from '@tanstack/react-router'
+import {Link,useLocation} from '@tanstack/react-router'
 import {keepPreviousData,useQuery} from '@tanstack/react-query'
 import type {workerStatus} from '../server/readiness'
 import {dashboardRecoveryPageSize,type DashboardRecoveryPage} from '../shared/dashboard-recovery'
@@ -10,12 +10,20 @@ import {activityDays,activityScale,recentStorage} from './dashboard-data'
 import {isBackupPlanSource,isBackupPlanStorage} from './plan-connections'
 import {api,ApiError,type Job,type Overview} from './state'
 import {ScheduleSummary,useSchedules} from './schedule-health'
+import {StorageDashboard,gib,tightestVolume,useCapacity} from './storage-dashboard'
+import {Infrastructure} from './infrastructure'
 import './dashboard.css'
+import './dashboard-ops.css'
 
 const statuses=['succeeded','failed','running','queued','cancelling','cancelled','interrupted','skipped'] as const
 
 /** Overview shows operation history and recovery evidence from server data. */
-export function Dashboard({data,jobs,name,onSelect,onConnection,onPlan}:{data:Overview;jobs:Job[];name:(id:string)=>string;onSelect:(id:string)=>void;onConnection?:()=>void;onPlan?:()=>void}){
+export function Dashboard({actor,servers,checks,data,jobs,name,onSelect,onConnection,onPlan}:{actor?:string;servers?:boolean;checks?:boolean;data:Overview;jobs:Job[];name:(id:string)=>string;onSelect:(id:string)=>void;onConnection?:()=>void;onPlan?:()=>void}){
+  const hash=useLocation({select:l=>l.hash.replace(/^#/,'')})
+  const view=hash==='storage'||hash==='infrastructure'?hash:''
+  const capacity=useCapacity(actor)
+  const disk=tightestVolume(capacity.error?undefined:capacity.data)
+  const outdated=capacity.data?.status==='stale'||capacity.data?.status==='unknown'||!!capacity.error&&!(capacity.error instanceof ApiError&&[403,404].includes(capacity.error.status))
   const [status,setStatus]=useState('all')
   const [scheduleView,setScheduleView]=useState({offset:0,all:false})
   const schedules=useSchedules(0)
@@ -57,7 +65,25 @@ export function Dashboard({data,jobs,name,onSelect,onConnection,onPlan}:{data:Ov
     focusTarget.focus({preventScroll:true})
     target.scrollIntoView({block:'nearest'})
   }
+  const destinations=<section className="panel dashboard-volumes" id="storage-detail" tabIndex={-1}><div className="dashboard-heading"><div><h2>Storage by volume</h2><p>Active copies by destination</p></div><HardDrive size={17}/></div>{storage.rows.length?<><VolumeChart storage={storage}/><div className="dashboard-volume-list">{storage.rows.map(({connection,size},index)=><div className="dashboard-volume" key={connection.id}><div className="dashboard-volume-name"><span className={`dashboard-volume-key volume-${index%4}`} aria-hidden="true"/><Link to="/connections/$connectionId" params={{connectionId:connection.id}} title={connection.name}>{connection.name}</Link><strong>{bytes(size.toString())}</strong></div><div className="dashboard-volume-meta"><span>{String(connection.config.bucket??'')}</span><span>{storage.share(size)}% of total</span></div></div>)}</div></>:<p className="dashboard-side-empty">Add backup storage to see its recorded artifacts.</p>}
+          <p className="dashboard-storage-scope">Recorded sizes exclude unused destination space.</p>
+          {volume&&<dl className={'dashboard-volume-space '+volume.status}>
+            <dt>Data volume free</dt><dd>{volume.availableBytes===null?'Unavailable':gib(volume.availableBytes)}</dd>
+            <dt>Minimum required</dt><dd>{gib(volume.minimumBytes)}</dd>
+          </dl>}
+          {worker.error&&<div className="dashboard-recovery-error" role="alert">Disk status unavailable<button className="secondary small" onClick={()=>void worker.refetch()}>Retry</button></div>}
+        </section>
   return <div className="dashboard">
+    <div className="ops-view">
+      <nav aria-label="Dashboard views">
+        {([['','Overview'],['infrastructure','Infrastructure'],['storage','Storage']] as const).map(([id,title])=>
+          <Link key={id} to="/$section" params={{section:'overview'}} hash={id} activeOptions={{includeHash:true}} aria-current={view===id?'page':undefined} data-current={view===id}>{title}{id==='storage'&&(outdated||disk&&disk.status!=='ok')&&<i aria-label="Storage needs attention"/>}</Link>)}
+      </nav>
+      {worker.data&&!worker.error&&<span className={worker.data.status==='online'?'ops-good':'ops-caution'}><i/>Worker {worker.data.status}</span>}
+    </div>
+    {view==='storage'?<div className="ops-layout"><StorageDashboard query={capacity}/>{destinations}</div>:
+     view==='infrastructure'?<Infrastructure actor={actor} servers={servers} checks={checks} data={data}/>:
+     <>
     <div className="dashboard-metrics">
       <button className={'dashboard-stat'+(health?.attention?' attention':'')} disabled={!health?.total} onClick={showSchedules} aria-controls={health?.total?'schedule-detail':undefined}>
         <span>Needs attention{health&&health.total>0&&!health.attention?<CheckCircle2 size={17}/>:<TriangleAlert size={17}/>}</span>
@@ -69,15 +95,19 @@ export function Dashboard({data,jobs,name,onSelect,onConnection,onPlan}:{data:Ov
         <strong>{totals?.verified??'—'}{totals?.sources!==undefined&&<em> / {totals.sources}</em>}</strong>
         <small>Database &amp; Drive sources</small>
       </button>
-      {volume?<button className={'dashboard-stat storage'+(volume.status==='ok'?'':' attention')} onClick={()=>reveal('storage-detail')}>
+      {disk||outdated?<Link to="/$section" params={{section:'overview'}} hash="storage" className={'dashboard-stat storage'+(disk?.status==='ok'?'':' attention')}>
+        <span>Free disk space<HardDrive size={17}/></span>
+        <strong>{disk?gib(disk.availableBytes):'—'}</strong>
+        <small>{disk?disk.label+' · '+(disk.status==='low'?'Below reserve':gib(disk.headroomBytes)+' above reserve'):capacity.data?.status==='stale'?'Stale measurements':'Host data unavailable'}</small>
+      </Link>:volume?<Link className={'dashboard-stat storage'+(volume.status==='ok'?'':' attention')} to="/$section" params={{section:'overview'}} hash="storage">
         <span>Free disk space<HardDrive size={17}/></span>
         <strong>{volume.availableBytes===null?'—':gib(volume.availableBytes)}</strong>
         <small>{volume.status==='unknown'?'Data volume unavailable':`${volume.status==='low'?'Below minimum':'Data volume'} · ${gib(volume.minimumBytes)} min`}</small>
-      </button>:<button className="dashboard-stat storage" onClick={()=>reveal('storage-detail')}>
+      </Link>:<Link className="dashboard-stat storage" to="/$section" params={{section:'overview'}} hash="storage">
         <span>Backup storage<HardDrive size={17}/></span>
         <strong>{bytes(totals?.bytes??storage.total.toString())}</strong>
         <small>{worker.error?'Disk status unavailable':`${storage.rows.filter(row=>row.size>0n).length} destinations in use`}</small>
-      </button>}
+      </Link>}
       <Link className="dashboard-stat" to="/$section" params={{section:'recovery'}}>
         <span>Recovery points<Archive size={17}/></span>
         <strong>{copies.toLocaleString()}</strong>
@@ -130,21 +160,14 @@ export function Dashboard({data,jobs,name,onSelect,onConnection,onPlan}:{data:Ov
             return <button type="button" className={`dashboard-job-square ${job.status}`} key={job.id} title={label} aria-label={`${label}. Open job log`} onClick={()=>onSelect(job.id)}/>
           })}</div><div className="dashboard-status-legend">{statuses.filter(value=>statusJobs.some(job=>job.status===value)).map(value=><span key={value}><i className={value} aria-hidden="true"/>{value}</span>)}</div></>:<p className="dashboard-side-empty">Job outcomes appear after the first operation.</p>}
         </section>
-        <section className="panel dashboard-volumes" id="storage-detail" tabIndex={-1}><div className="dashboard-heading"><div><h2>Storage by volume</h2><p>Active copies by destination</p></div><HardDrive size={17}/></div>{storage.rows.length?<><VolumeChart storage={storage}/><div className="dashboard-volume-list">{storage.rows.map(({connection,size},index)=><div className="dashboard-volume" key={connection.id}><div className="dashboard-volume-name"><span className={`dashboard-volume-key volume-${index%4}`} aria-hidden="true"/><Link to="/connections/$connectionId" params={{connectionId:connection.id}} title={connection.name}>{connection.name}</Link><strong>{bytes(size.toString())}</strong></div><div className="dashboard-volume-meta"><span>{String(connection.config.bucket??'')}</span><span>{storage.share(size)}% of total</span></div></div>)}</div></>:<p className="dashboard-side-empty">Add backup storage to see its recorded artifacts.</p>}
-          <p className="dashboard-storage-scope">Recorded sizes exclude unused destination space.</p>
-          {volume&&<dl className={'dashboard-volume-space '+volume.status}>
-            <dt>Data volume free</dt><dd>{volume.availableBytes===null?'Unavailable':gib(volume.availableBytes)}</dd>
-            <dt>Minimum required</dt><dd>{gib(volume.minimumBytes)}</dd>
-          </dl>}
-          {worker.error&&<div className="dashboard-recovery-error" role="alert">Disk status unavailable<button className="secondary small" onClick={()=>void worker.refetch()}>Retry</button></div>}
-        </section>
+        {destinations}
       </div>
     </div>
     {sources.length>0&&<RecoveryEvidence onSelect={onSelect}/>}
+    </>}
   </div>
 }
 
-const gib=(n:number)=>`${(n/1024**3).toLocaleString(undefined,{maximumFractionDigits:1})} GiB`
 
 function RecoveryEvidence({onSelect}:{onSelect:(id:string)=>void}){
   const [offset,setOffset]=useState(0)
@@ -167,7 +190,9 @@ function RecoveryEvidence({onSelect}:{onSelect:(id:string)=>void}){
         <th scope="row"><Link to="/connections/$connectionId" params={{connectionId:sourceId}} className="dashboard-evidence-link">{sourceName}</Link><small>{engineName(sourceKind)}</small></th>
         <td>{backup?<button type="button" className="dashboard-evidence-link" onClick={()=>onSelect(backup.jobId)} aria-label={`View snapshot job for ${sourceName}, ${date(backup.createdAt)}`}><time dateTime={backup.createdAt}>{date(backup.createdAt)}</time></button>:<span className="dashboard-evidence-muted">No retained snapshot</span>}</td>
         <td>{backup?.checkedAt?<><Badge status={backup.availability}/><small><time dateTime={backup.checkedAt}>{date(backup.checkedAt)}</time></small></>:<span className="dashboard-evidence-muted">{backup?'No separate check':'—'}</span>}</td>
-        <td>{verifiedRestore?<><button type="button" className="dashboard-evidence-link" onClick={()=>onSelect(verifiedRestore.jobId)} aria-label={`View verified restore job for ${sourceName}, ${date(verifiedRestore.finishedAt)}`}><time dateTime={verifiedRestore.finishedAt}>{date(verifiedRestore.finishedAt)}</time></button><small>{verifiedRestore.artifactId===backup?.artifactId?'Latest snapshot':<>Snapshot from <time dateTime={verifiedRestore.snapshotCreatedAt}>{date(verifiedRestore.snapshotCreatedAt)}</time></>}</small></>:<span className="dashboard-evidence-muted">No verified restore</span>}</td>
+        <td>{verifiedRestore?<>{verifiedRestore.kind==='check'?
+          <Link to="/$section" params={{section:'recovery'}} hash={verifiedRestore.planId?'check-'+verifiedRestore.planId+'.'+verifiedRestore.jobId:undefined} className="dashboard-evidence-link" aria-label={'Open restore check for '+sourceName}><time dateTime={verifiedRestore.finishedAt}>{date(verifiedRestore.finishedAt)}</time></Link>:
+          <button type="button" className="dashboard-evidence-link" onClick={()=>onSelect(verifiedRestore.jobId)} aria-label={`View verified restore job for ${sourceName}, ${date(verifiedRestore.finishedAt)}`}><time dateTime={verifiedRestore.finishedAt}>{date(verifiedRestore.finishedAt)}</time></button>}<small>{verifiedRestore.kind==='check'?'Isolated check · ':''}{verifiedRestore.artifactId===backup?.artifactId?'Latest snapshot':<>Snapshot from <time dateTime={verifiedRestore.snapshotCreatedAt}>{date(verifiedRestore.snapshotCreatedAt)}</time></>}</small></>:<span className="dashboard-evidence-muted">No verified restore</span>}</td>
       </tr>)}</tbody>
     </table></div>}
     {data&&!data.rows.length&&offset>0&&<p className="dashboard-side-empty">This page has no sources.</p>}

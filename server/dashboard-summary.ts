@@ -1,7 +1,7 @@
 import {sql,type Kysely} from 'kysely'
 import type {Schema} from './db'
 import {publishedFile} from './recovery-catalog'
-import {dashboardSources,verifiedRestore} from './dashboard-recovery'
+import {dashboardSources,retainedProofs} from './dashboard-recovery'
 
 type Counts=Record<'queued'|'running'|'cancelling'|'succeeded'|'failed'|'cancelled'|'interrupted',number>&{skipped?:number}
 type Day={date:string;backup:number;restore:number;failed:number;statusCounts:Counts}
@@ -45,8 +45,7 @@ export async function dashboardSummary(db:Kysely<Schema>){
    ) SELECT coalesce(sum(n),0)::int AS count,coalesce(sum(bytes),0)::text AS bytes,coalesce(sum(servers),0)::int AS servers,
     coalesce(jsonb_object_agg(storage_id,bytes::text),'{}') AS "byVolume",
     (SELECT count(*)::int FROM sources) AS sources,
-    (SELECT count(DISTINCT a.source_id)::int FROM artifacts a JOIN sources s ON s.id=a.source_id
-      JOIN runs r ON r.artifact_id=a.id AND r.source_id=a.source_id WHERE a.deletion_state='active' AND ${verifiedRestore}) AS verified
+    (SELECT count(DISTINCT a.source_id)::int FROM (${retainedProofs}) a JOIN sources s ON s.id=a.source_id) AS verified
    FROM volumes`.execute(db),
   sql<ServerJob>`SELECT j.id,p.id AS "planId",p.name,CASE WHEN w.version='2-image' OR j.format='disk-image' THEN 'image' ELSE 'folder' END AS kind,
     j.status,j.created_at,j.finished_at,j.error_code AS "errorCode" FROM file_jobs j

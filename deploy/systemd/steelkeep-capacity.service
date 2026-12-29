@@ -1,0 +1,22 @@
+[Unit]
+Description=Collect Steelkeep host disk usage and cleanup diagnostics
+After=local-fs.target docker.service
+
+[Service]
+Type=oneshot
+StateDirectory=steelkeep-capacity
+StateDirectoryMode=0755
+EnvironmentFile=-/etc/steelkeep/capacity.env
+ExecStart=/usr/bin/python3 -I /opt/steelkeep-checks/steelkeep-capacity.py
+TimeoutStartSec=45
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+UMask=0077
+Nice=15
+IOSchedulingClass=idle

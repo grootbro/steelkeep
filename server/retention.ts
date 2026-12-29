@@ -5,7 +5,8 @@ import {AppError} from './security'
 import {authorize,type Principal} from './auth'
 import {audit} from './agents'
 import {planRevision} from './plan-revision'
-import {retentionPolicy,selectRetention,retentionScanLimit,retentionBatchLimit,type RetentionPolicy,type RetentionRow} from './retention-policy'
+import {retentionPolicy,selectRetention,selectDriveReview,retentionScanLimit,retentionBatchLimit,type RetentionPolicy,type RetentionRow} from './retention-policy'
+import {retainedProofs} from './dashboard-recovery'
 
 export function planRetention(plan:Selectable<Schema['plans']>){return {policy:plan.retention_policy,enabled:plan.retention_enabled,revision:plan.retention_revision,timezone:plan.timezone,lastEvaluatedAt:plan.retention_checked_at,lastErrorCode:plan.retention_error_code,lastErrorMessage:plan.retention_error_message}}
 export function retainedPlanDto(plan:Selectable<Schema['plans']>){const {retention_policy:_,retention_enabled:__,retention_revision:___,retention_checked_at:____,retention_error_code:_____,retention_error_message:______,...rest}=plan;return {...rest,revision:planRevision(plan),retention:planRetention(plan)}}
@@ -13,19 +14,29 @@ export function retentionJobDto(job:Selectable<RetentionJob>){return {id:job.id,
 function uuid(value:string){if(typeof value!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))throw new AppError('INVALID_ID','Use a valid resource identifier.');return value}
 function requestKey(value:string){if(typeof value!=='string'||value.length<16||value.length>160||/[\r\n\0]/.test(value))throw new AppError('INVALID_REQUEST_KEY','Use a request key of 16 to 160 characters.');return value}
 
-export async function retentionSelection(db:Kysely<Schema>,plan:Selectable<Schema['plans']>,policy=plan.retention_policy,includeReservedId?:string){
+function requireConditionalStorage(kind:string){
+ if(kind==='google_drive_storage')throw new AppError('DRIVE_RETENTION_UNSUPPORTED','Google Drive supports review only. The archive and its recovery descriptor must stay together.',409)
+ if(kind!=='s3')throw new AppError('RETENTION_STORAGE_CHANGED','This storage does not support conditional deletion.',409)
+}
+
+export async function retentionSelection(db:Kysely<Schema>,plan:Selectable<Schema['plans']>,policy=plan.retention_policy,includeReservedId?:string,drive=false){
  policy=retentionPolicy(policy)
  const clock=await sql<{now:Date;cutoff:Date}>`SELECT clock_timestamp() AS now,((clock_timestamp() AT TIME ZONE ${plan.timezone})-make_interval(days=>${policy.mode==='days'?policy.days:0})) AT TIME ZONE ${plan.timezone} AS cutoff`.execute(db)
- const rows=await sql<RetentionRow>`SELECT a.id,a.created_at,a.size::text,a.retention_locked,a.deletion_state,a.availability,
+ const availability=drive?sql`CASE WHEN a.object_key ~ '^[A-Za-z0-9_-]{10,200}$' AND a.sha256 ~ '^[a-f0-9]{64}$'
+   AND a.size>0 AND r.source_id=a.source_id AND r.storage_id=a.storage_id THEN a.availability ELSE 'unknown' END`:sql`a.availability`
+ const proof=drive?sql`EXISTS(SELECT 1 FROM (${retainedProofs}) p WHERE p.artifact_id=a.id AND p.source_id=a.source_id)`:sql`false`
+ const rows=await sql<RetentionRow>`SELECT a.id,a.created_at,a.size::text,a.retention_locked,a.deletion_state,${availability} AS availability,(${proof}) AS verified,
  CASE WHEN EXISTS(SELECT 1 FROM restore_intents i WHERE i.artifact_id=a.id AND i.consumed_run_id IS NULL AND i.expires_at>clock_timestamp()) THEN 'restore_review'
  WHEN EXISTS(SELECT 1 FROM runs rr WHERE rr.artifact_id=a.id AND rr.type='restore' AND rr.status IN ('queued','running','cancelling')) THEN 'restore_active'
+ WHEN EXISTS(SELECT 1 FROM restore_checks c WHERE c.artifact_id=a.id AND c.status IN ('queued','running')) THEN 'restore_active'
  WHEN EXISTS(SELECT 1 FROM target_blocks b JOIN runs rr ON rr.id=b.run_id WHERE rr.artifact_id=a.id AND NOT(rr.status='succeeded' AND coalesce(rr.validation->>'passed'='true',false) AND coalesce(rr.validation->>'status'='passed',false))) THEN 'restore_uncertain'
  ELSE NULL END AS pin
  FROM artifacts a JOIN runs r ON r.id=a.run_id
  WHERE r.plan_id=${plan.id} AND r.type='backup' AND r.status='succeeded' AND r.artifact_id=a.id AND a.source_id=${plan.source_id} AND a.storage_id=${plan.storage_id} AND a.deletion_state<>'deleted'
  ORDER BY a.created_at DESC,a.id DESC LIMIT ${retentionScanLimit+1}`.execute(db)
  if(rows.rows.length>retentionScanLimit)throw new AppError('RETENTION_SCAN_LIMIT','This plan exceeds the bounded retention evaluation limit. No cleanup was queued.',409)
- const selection=selectRetention(rows.rows,policy,clock.rows[0].now,plan.timezone,clock.rows[0].cutoff,includeReservedId)
+ const selection=drive?selectDriveReview(rows.rows,policy,clock.rows[0].now,plan.timezone,clock.rows[0].cutoff)
+  :{...selectRetention(rows.rows,policy,clock.rows[0].now,plan.timezone,clock.rows[0].cutoff,includeReservedId),driveReview:undefined}
  return {...selection,now:clock.rows[0].now,scanned:rows.rows.length,policy}
 }
 async function cancelUnstarted(db:Kysely<Schema>,artifactId:string,code:string){
@@ -36,10 +47,16 @@ async function cancelUnstarted(db:Kysely<Schema>,artifactId:string,code:string){
 export class RetentionServices{
  constructor(readonly db:Kysely<Schema>){}
  async preview(planId:string,policy?:RetentionPolicy){
-  const plan=await this.db.selectFrom('plans').selectAll().where('id','=',uuid(planId)).executeTakeFirst()
-  if(!plan)throw new AppError('NOT_FOUND','Backup plan not found.',404)
-  const selected=await retentionSelection(this.db,plan,policy)
-  return {planId,revision:plan.retention_revision,enabled:plan.retention_enabled,policy:selected.policy,timezone:plan.timezone,evaluatedAt:selected.now,scanned:selected.scanned,kept:selected.kept,candidateCount:selected.candidates.length,bytes:selected.bytes,candidates:selected.candidates.slice(0,100),protectedCount:selected.protectedRows.length,protected:selected.protectedRows.slice(0,100),limit:retentionScanLimit}
+  return this.db.transaction().setIsolationLevel('repeatable read').execute(async trx=>{
+   const plan=await trx.selectFrom('plans').selectAll().where('id','=',uuid(planId)).executeTakeFirst()
+   if(!plan)throw new AppError('NOT_FOUND','Backup plan not found.',404)
+   const storage=await trx.selectFrom('connections').select('kind').where('id','=',plan.storage_id).executeTakeFirstOrThrow()
+   const drive=storage.kind==='google_drive_storage'
+   if(!drive)requireConditionalStorage(storage.kind)
+   const selected=await retentionSelection(trx,plan,policy,undefined,drive)
+   return {planId,revision:plan.retention_revision,enabled:plan.retention_enabled,policy:selected.policy,timezone:plan.timezone,evaluatedAt:selected.now,scanned:selected.scanned,kept:selected.kept,candidateCount:selected.candidates.length,bytes:selected.bytes,candidates:selected.candidates.slice(0,100),protectedCount:selected.protectedRows.length,protected:selected.protectedRows.slice(0,100),limit:retentionScanLimit,
+    ...(selected.driveReview?{driveReview:selected.driveReview}:{})}
+  })
  }
  async update(principal:Principal,planId:string,input:{policy:RetentionPolicy;enabled:boolean;revision:number;confirmDeletion?:boolean}){
   authorize(principal,'configure');authorize(principal,'backup:delete');uuid(planId)
@@ -49,7 +66,7 @@ export class RetentionServices{
   return this.db.transaction().execute(async trx=>{
    const plan=await trx.selectFrom('plans').selectAll().where('id','=',planId).forUpdate().executeTakeFirst()
    if(!plan)throw new AppError('NOT_FOUND','Backup plan not found.',404)
-   if(input.enabled){const storage=await trx.selectFrom('connections').select('kind').where('id','=',plan.storage_id).executeTakeFirstOrThrow();if(storage.kind==='google_drive_storage')throw new AppError('DRIVE_RETENTION_UNSUPPORTED','Google Drive archives are kept until you remove them in Drive. Automatic conditional deletion is not supported by this provider.',409)}
+   if(input.enabled){const storage=await trx.selectFrom('connections').select('kind').where('id','=',plan.storage_id).executeTakeFirstOrThrow();requireConditionalStorage(storage.kind)}
    if(plan.retention_revision!==input.revision)throw new AppError('REVISION_CONFLICT','The cleanup policy changed. Reload and preview it again.',409)
    if(input.enabled&&(!plan.retention_enabled||JSON.stringify(plan.retention_policy)!==JSON.stringify(policy))&&input.confirmDeletion!==true)throw new AppError('RETENTION_CONFIRMATION_REQUIRED','Explicitly confirm permanent deletion before enabling or changing active cleanup.',409)
    const changed=await trx.updateTable('plans').set({retention_policy:policy,retention_enabled:input.enabled,retention_revision:plan.retention_revision+1,retention_checked_at:null,retention_error_code:null,retention_error_message:null}).where('id','=',planId).returningAll().executeTakeFirstOrThrow()
@@ -76,6 +93,7 @@ export class RetentionServices{
   if(!plan)throw new AppError('NOT_FOUND','Backup plan not found.',404)
   if(revision!==undefined&&revision!==plan.retention_revision)throw new AppError('REVISION_CONFLICT','The cleanup policy changed. Preview it again.',409)
   if(!plan.retention_enabled||plan.retention_policy.mode==='keep_all')throw new AppError('RETENTION_DISABLED','Cleanup is not enabled for this plan.',409)
+  requireConditionalStorage((await trx.selectFrom('connections').select('kind').where('id','=',plan.storage_id).executeTakeFirstOrThrow()).kind)
   const selected=await retentionSelection(trx,plan),jobIds:string[]=[]
   for(const candidate of selected.candidates.slice(0,retentionBatchLimit).sort((a,b)=>a.id.localeCompare(b.id))){
    const artifact=await trx.selectFrom('artifacts').selectAll().where('id','=',candidate.id).forUpdate().executeTakeFirstOrThrow()
@@ -118,7 +136,8 @@ export class RetentionServices{
    if(job.status!=='held')throw new AppError('RETENTION_RETRY_NOT_READY','Only held cleanup jobs can receive an explicit new retry budget.',409)
    const selected=await retentionSelection(trx,plan,undefined,job.artifact_id)
    if(!plan.retention_enabled||!selected.candidates.some(row=>row.id===job.artifact_id))throw new AppError('RETENTION_NOT_ELIGIBLE','The backup is locked, pinned or kept by the current cleanup policy.',409)
-   const storage=await trx.selectFrom('connections').select('revision').where('id','=',plan.storage_id).executeTakeFirstOrThrow()
+   const storage=await trx.selectFrom('connections').select(['kind','revision']).where('id','=',plan.storage_id).executeTakeFirstOrThrow()
+   requireConditionalStorage(storage.kind)
    const updated=await trx.updateTable('retention_jobs').set({status:'retry_wait',max_attempts:job.attempt+3,next_attempt_at:sql`clock_timestamp()`,policy_revision:plan.retention_revision,storage_revision:storage.revision,error_code:null,error_message:null,execution_token:null,worker_epoch:null,finished_at:null}).where('id','=',jobId).returningAll().executeTakeFirstOrThrow()
    const response=retentionJobDto(updated)
    await trx.insertInto('retention_requests').values({key,actor:principal.actor,plan_id:plan.id,job_id:jobId,kind:'retry',revision:plan.retention_revision,response}).execute();await audit(trx,principal.actor,'retention.deletion.retry.authorized',jobId)

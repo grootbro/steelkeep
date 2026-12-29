@@ -1,4 +1,5 @@
 import {useEffect,useId,useRef,useState} from 'react'
+import {useLocation} from '@tanstack/react-router'
 import {useQuery,useQueryClient} from '@tanstack/react-query'
 import {CalendarClock,ChevronDown,DatabaseBackup,Pause,Play,ShieldCheck} from 'lucide-react'
 import type {CheckJob,CheckPlan,CheckReport,CheckSettings} from '../shared/restore-checks'
@@ -36,7 +37,17 @@ function Time({value}:{value:string}){
 }
 
 export function RestoreChecks(access:Access){
- const [open,setOpen]=useState(false),[selected,setSelected]=useState('')
+ const hash=useLocation({select:location=>location.hash.replace(/^#/,'')})
+ const match=/^check-([0-9a-f-]{36})(?:\.([0-9a-f-]{36}))?$/i.exec(hash)
+ const target=match?.[1],jobId=match?.[2]
+ const [open,setOpen]=useState(!!target),[selected,setSelected]=useState(target??'')
+ const section=useRef<HTMLElement>(null)
+ useEffect(()=>{
+  if(!target)return
+  setSelected(target)
+  setOpen(true)
+  section.current?.scrollIntoView({block:'start'})
+ },[target,jobId])
  const content=useId(),client=useQueryClient()
  const report=useQuery({
   queryKey:['restore-checks',access.actor],queryFn:()=>api<CheckReport>(path),
@@ -55,11 +66,12 @@ export function RestoreChecks(access:Access){
  const failures=plans.filter(p=>p.latest?.status==='failed'),ongoing=plans.filter(p=>active(p.latest))
  const first=failures[0]??ongoing[0]??plans.find(p=>p.enabled)??plans[0]
  const plan=plans.find(p=>p.planId===selected)??first
+ const missingTarget=!!target&&selected===target&&!plans.some(p=>p.planId===target)
  // Keep an open form pinned to the same plan as other checks finish.
- useEffect(()=>{if(open&&plan&&selected!==plan.planId)setSelected(plan.planId)},[open,plan,selected])
+ useEffect(()=>{if(open&&plan&&!missingTarget&&selected!==plan.planId)setSelected(plan.planId)},[open,plan,selected,missingTarget])
  const agent=report.error?'Status unavailable':!data?'Checking runner…':data.online?'Runner online':data.heartbeatAt?'Runner offline':'Runner not connected'
  function toggle(){if(!open&&plan)setSelected(plan.planId);setOpen(!open)}
- return <section className="panel pg-checks" aria-label="PostgreSQL restore checks">
+ return <section ref={section} className="panel pg-checks" aria-label="PostgreSQL restore checks">
   <h2><button className="pg-toggle" type="button" aria-label="PostgreSQL restore checks" aria-controls={content} aria-expanded={open} onClick={toggle}>
    <span className="pg-title"><ShieldCheck size={18} aria-hidden/>PostgreSQL restore checks</span>
    <span className="pg-summary">
@@ -73,21 +85,32 @@ export function RestoreChecks(access:Access){
   <div id={content} hidden={!open}>
    {report.error?<p role="alert" className="pg-note">{report.error.message} <button type="button" className="secondary small" onClick={()=>void report.refetch()}>Retry</button></p>:
     !data?<p role="status" className="pg-note">Loading restore checks…</p>:!plan?<p className="pg-note">Create a PostgreSQL backup plan to start checking restores.</p>:
-    <PlanChecks key={plan.planId} {...access} plan={plan} report={data} select={setSelected} reload={async()=>{await report.refetch()}}/>}
+    missingTarget?<p role="status" className="pg-note">The requested plan is no longer available. <button className="secondary small" onClick={()=>setSelected(first.planId)}>Browse checks</button></p>:
+    <PlanChecks requested={target===plan.planId?jobId:undefined} key={plan.planId} {...access} plan={plan} report={data} select={setSelected} reload={async()=>{await report.refetch()}}/>}
   </div>
  </section>
 }
 
-function PlanChecks({actor,canRun,canEdit,plan,report,select,reload}:Access&{
+function PlanChecks({actor,canRun,canEdit,plan,report,select,reload,requested}:Access&{
+ requested?:string;
  plan:CheckPlan;report:CheckReport;select:(id:string)=>void;reload:()=>Promise<void>
 }){
  const slot='steelkeep.pg-check.'+actor+'.'+plan.planId
  const [pending,setPending]=useState(()=>{try{return sessionStorage.getItem(slot)}catch{return null}})
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
- const [showAll,setShowAll]=useState(false)
+ const [showAll,setShowAll]=useState(!!requested)
  const [draft,setDraft]=useState<CheckSettings|null>(null)
  const {planId,frequency,weekday,revision,hour:utcHour,enabled,latest}=plan
  const history=report.history.filter(job=>job.planId===planId)
+ useEffect(()=>{
+  if(!requested)return
+  setShowAll(true)
+  const frame=requestAnimationFrame(()=>{
+   const details=document.getElementById('restore-check-'+requested)
+   if(details instanceof HTMLDetailsElement){details.open=true;details.scrollIntoView({block:'nearest'})}
+  })
+  return ()=>cancelAnimationFrame(frame)
+ },[requested])
  if(latest&&!history.some(job=>job.id===latest.id))history.unshift(latest)
  const stale=draft&&draft.revision!==revision
  const settings={frequency,weekday,revision,hour:utcHour,enabled}
@@ -182,6 +205,7 @@ function PlanChecks({actor,canRun,canEdit,plan,report,select,reload}:Access&{
    </div>
    <div className="pg-history">
     <h3>Recent checks</h3>
+    {requested&&!history.some(j=>j.id===requested)&&<p>The selected check is outside recent history.</p>}
     {!history.length?<p>No recent checks for this plan.</p>:
       <ul>{(showAll?history:history.slice(0,3)).map(job=><CheckRow key={job.id} job={job} current={plan.artifactId}/>)}</ul>}
     {history.length>3&&<button className="secondary small" type="button" aria-expanded={showAll} onClick={()=>setShowAll(!showAll)}>
@@ -197,7 +221,7 @@ function CheckRow({job,current}:{job:CheckJob;current:string|null}){
  const counts=job.tables!==null&&job.rows!==null?
    job.tables.toLocaleString()+(job.tables===1?' table':' tables')+' · '+job.rows.toLocaleString()+(job.rows===1?' row':' rows'):null
  return <li>
-  <details>
+  <details id={'restore-check-'+job.id}>
    <summary>
     <span><Time value={when}/><small>{job.artifactId?(job.artifactId===current?'Latest snapshot':'Previous snapshot')+' · '+job.artifactId.slice(0,8):'No snapshot'}</small>
      {job.status==='succeeded'&&job.sha256&&<small className="pg-online">SHA-256 matched{counts&&' · '+counts}</small>}

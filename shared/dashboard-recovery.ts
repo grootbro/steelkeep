@@ -8,6 +8,6 @@ export type DashboardRecoveryPage={
   sourceName:string
   sourceKind:string
   backup:{artifactId:string;jobId:string;createdAt:string;availability:string;checkedAt:string|null}|null
-  verifiedRestore:{artifactId:string;jobId:string;finishedAt:string;snapshotCreatedAt:string}|null
+  verifiedRestore:{kind:'check'|'restore';planId?:string;artifactId:string;jobId:string;finishedAt:string;snapshotCreatedAt:string}|null
  }[]
 }

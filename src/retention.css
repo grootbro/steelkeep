@@ -1,4 +1,10 @@
 .retention-editor,.retention-history{min-width:0}
+.retention-review-label{flex:none;font-size:11px;font-weight:550;color:var(--accent);padding:5px 9px;border-radius:6px;background:var(--raised)}
+.retention-drive-proof{margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--raised);padding:13px 15px;color:var(--muted);font-size:11px;line-height:1.6}
+.retention-drive-proof dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:10px}
+.retention-drive-proof dd{margin:3px 0 0;color:var(--ink);overflow-wrap:anywhere;font-size:11px}
+.retention-drive-proof p{margin:10px 0 0}
+.retention-preview td code{display:block;white-space:normal;overflow-wrap:anywhere;min-width:12ch;user-select:all}
 .retention-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:18px}
 .retention-heading h3{display:flex;align-items:center;gap:8px;font-size:15px;line-height:1.5}
 .retention-heading p{font-size:11px;color:var(--muted);line-height:1.7;margin-top:3px;max-width:65ch}

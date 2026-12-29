@@ -3,7 +3,7 @@ import {sql,type Kysely} from 'kysely'
 import {z} from 'zod'
 import type {Schema} from './db'
 import {AppError} from './security'
-import {verifiedRestore} from './dashboard-recovery'
+import {verifiedChecks,verifiedRestore} from './dashboard-recovery'
 
 const kinds=['database','drive','folder','image'] as const
 const pageSize=12
@@ -76,8 +76,8 @@ export async function recoveryCatalog(db:Kysely<Schema>,query:z.infer<typeof rec
     WHERE r.artifact_id=visible.id AND r.source_id=visible.source_id AND ${verifiedRestore}
    ) END AS "verifiedRestoreAt",
    CASE WHEN kind='database' AND engine='postgres' THEN (
-    SELECT to_char(max(c.finished_at) AT TIME ZONE 'UTC',${utc}) FROM restore_checks c
-    WHERE c.artifact_id=visible.id AND c.status='succeeded'
+    SELECT to_char(max(c.finished_at) AT TIME ZONE 'UTC',${utc}) FROM (${verifiedChecks}) c
+    WHERE c.artifact_id=visible.id AND c.source_id=visible.source_id
    ) END AS "automatedCheckAt",
    to_char(created_at AT TIME ZONE 'UTC',${utc}) AS "createdAt",size,sha256,availability,
    to_char(checked_at AT TIME ZONE 'UTC',${utc}) AS "checkedAt",
