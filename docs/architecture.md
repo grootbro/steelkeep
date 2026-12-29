@@ -25,7 +25,7 @@ expire after 30 seconds. No execution tokens or credentials appear in the respon
 
 The optional [host capacity collector](host-capacity.md) publishes a bounded report through a read-only mount. The dashboard and `get_host_capacity` use the same read-scoped service. These measurements help operators plan additional work. They do not override execution-time checks.
 
-Recovery evidence joins each isolated PostgreSQL check to its originating successful backup, plan and active artifact. A matching size and SHA-256, nonempty table and row counts and a successful terminal result are required. In `get_recovery_evidence`, a `verifiedRestore.kind` of `check` means `jobId` identifies the check, and `planId` identifies its schedule. For `restore`, `jobId` identifies the manual restore. Compare the artifact IDs to see whether the newest backup has been tested.
+Recovery evidence joins each isolated database check to its originating successful backup, plan and active artifact. A matching size and SHA-256, nonempty table and row counts and a successful terminal result are required. In `get_recovery_evidence`, a `verifiedRestore.kind` of `check` means `jobId` identifies the check, and `planId` identifies its schedule. For `restore`, `jobId` identifies the manual restore. Compare the artifact IDs to see whether the newest backup has been tested.
 
 To monitor a shared data disk, bind an empty directory from that disk read-only
 into both web and worker and set `STEELKEEP_DATA_VOLUME` to its container path in

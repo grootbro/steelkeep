@@ -239,9 +239,10 @@ export async function claimCheck(db:DB,profiles:string[]=['postgres:17','postgre
   if(!first)return null
   const {id,planId,artifactId,size,sha256,engine,version,workerId}=first
   const table=jobTable(archive(engine))
-  if(!first.available){
-   await sql`UPDATE ${table} SET status='failed',finished_at=clock_timestamp(),error_code='SNAPSHOT_UNAVAILABLE' WHERE id=${id}`.execute(trx)
-   await notify(trx,{id,plan_id:planId,error_code:'SNAPSHOT_UNAVAILABLE'})
+  const blocked=block({...first,availability:first.available?'present':'missing'},profiles)
+  if(blocked){
+   await sql`UPDATE ${table} SET status='failed',finished_at=clock_timestamp(),error_code=${blocked} WHERE id=${id}`.execute(trx)
+   await notify(trx,{id,plan_id:planId,error_code:blocked})
    return null
   }
   await sql`UPDATE ${table} SET status='running',started_at=clock_timestamp() WHERE id=${id}`.execute(trx)

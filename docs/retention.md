@@ -10,7 +10,7 @@ Policies:
 
 For automatic S3 cleanup, only snapshots recorded as present can satisfy retention tiers. Unconfirmed objects are protected. Even when all retention windows have expired, Steelkeep keeps at least one eligible copy and checks the surviving object's metadata before deleting another. A failed check blocks that deletion. Google Drive automatic deletion remains disabled.
 
-Locked snapshots, live unconsumed restore reviews, active restores, queued or running PostgreSQL restore checks and uncertain restore reservations are excluded. A validated successful restore no longer pins its source archive forever. Its target reservation remains intact. Queued, deleting and uncertain cleanup reservations prevent new restore reviews and starts. Snapshot history remains as a tombstone after confirmed absence.
+Locked snapshots, live unconsumed restore reviews, active restores, queued or running database restore checks and uncertain restore reservations are excluded. A validated successful restore no longer pins its source archive forever. Its target reservation remains intact. Queued, deleting and uncertain cleanup reservations prevent new restore reviews and starts. Snapshot history remains as a tombstone after confirmed absence.
 
 ## Google Drive review
 

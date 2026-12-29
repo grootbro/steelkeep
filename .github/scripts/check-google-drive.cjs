@@ -89,7 +89,7 @@ async function captureDashboard({ browser, storageState }) {
       if (artifact) {
         const engine = source === postgres ? 'postgres' : source === mongo ? 'mongodb' : 'google_drive'
         await db.query(`INSERT INTO artifacts(id,run_id,source_id,storage_id,object_key,size,sha256,engine,server_version,tool_version,created_at,checked_at)
-          VALUES($1,$2,$3,$4,$1::uuid::text,$5,$6,$7,'demo','demo',$8,$9)`, [artifact, id, source, archive, size, 'a'.repeat(64), engine, finished, checked ? new Date(finished.getTime() + minute) : finished])
+          VALUES($1,$2,$3,$4,$1::uuid::text,$5,$6,$7,$10,'demo',$8,$9)`, [artifact, id, source, archive, size, 'a'.repeat(64), engine, finished, checked ? new Date(finished.getTime() + minute) : finished, engine==='postgres'?'17.3':engine==='mongodb'?'8.0.5':'demo'])
       }
       return artifact
     }

@@ -59,7 +59,7 @@ export function mcpHandler(services:Services,principal:Principal){
   const command={readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true}
   server.registerTool('list_restore_checks',{description:'Read database and server archive check schedules, runner availability and results for specific snapshots.',inputSchema:z.strictObject({}),annotations:read},
    async()=>call('read',()=>listChecks(services.db)))
-  server.registerTool('update_restore_check',{description:'Schedule or pause isolated PostgreSQL checks. Use the plan revision from list_restore_checks. UTC, Sunday=0. Requires configure and restore:run.',
+  server.registerTool('update_restore_check',{description:'Schedule or pause isolated database or server archive checks. Use the plan revision from list_restore_checks. UTC, Sunday=0. Requires configure and restore:run.',
    inputSchema:z.strictObject({planId:z.uuid(),revision:z.number().int().min(0).max(2147483646),enabled:z.boolean(),frequency:z.enum(['daily','weekly']),weekday:z.number().int().min(0).max(6),hour:z.number().int().min(0).max(23)}),annotations:command},
    async({planId,...settings})=>call('configure',()=>{
     authorize(principal,'restore:run')

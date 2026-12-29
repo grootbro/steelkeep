@@ -41,14 +41,14 @@ def profiles():
         if not match:
             continue
         info = p.lstat()
-        if stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) in (0o400, 0o600):
+        if info.st_size and stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) in (0o400, 0o600):
             result.append(('worker:' if match[2] else 'plan:') + match[1])
     return result
 WEB = ['docker', 'exec', '-i', '--', os.environ['STEELKEEP_WEB_CONTAINER'], 'bun', 'server/check-runner.ts']
 
 
 def control(*args, result=None):
-    return subprocess.run(WEB + list(args), input=json.dumps(result).encode() if result else b'',
+    return subprocess.run(WEB + list(args), input=json.dumps(result).encode() if result is not None else b'',
                           check=True, capture_output=True, timeout=45).stdout
 
 

@@ -135,7 +135,7 @@ Open **Dashboard → Infrastructure** to find a disconnected worker, a folder wi
 
 ## Recovery Center
 
-**Can you still restore last night's PostgreSQL backup?** Open **PostgreSQL restore checks** to run a check now or schedule it daily or weekly. Steelkeep verifies the entire archive, restores it in a disposable database and compares the restored rows with the backup manifest. [Install the isolated runner and review its limits](docs/restore-checks.md).
+**Can you still restore last night’s backup?** In **Recovery Center → Restore checks**, run a trial or schedule daily or weekly verification. Steelkeep checks SHA-256, then restores PostgreSQL, MySQL or MongoDB into a disposable database and compares the data with its manifest. It can also decrypt and recover server folders and disk images into temporary storage. [Configure the runner, keys and limits](docs/restore-checks.md).
 
 Open **Jobs → All operations** for a live view of databases, Drive and server archives. Select **Servers** to track a file upload or open a specific job, including older jobs. The Dashboard chart covers 7, 14 or 30 days. Its disk card shows free space when the data volume probe is configured.
 
