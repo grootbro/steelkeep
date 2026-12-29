@@ -20,11 +20,11 @@ export function downloadDescriptor(artifact:DownloadArtifact){
 }
 
 /** Hold the final block until the entire archive agrees; corrupt transfers stay incomplete. */
-export async function* verifiedArchive(body:AsyncIterable<Uint8Array>,expected:{size:string;sha256:string},signal:AbortSignal){
+export async function* verifiedArchive(body:AsyncIterable<Uint8Array>,expected:{size:string;sha256:string},signal:AbortSignal,limit=maxArchiveBytes){
  const hash=createHash('sha256'),size=BigInt(expected.size);let seen=0n,pending:Uint8Array|undefined
  for await(const chunk of body){
   signal.throwIfAborted();seen+=BigInt(chunk.byteLength)
-  if(seen>size||seen>BigInt(maxArchiveBytes))throw new AppError('ARTIFACT_SIZE_MISMATCH','Archive bytes exceed the published size.')
+  if(seen>size||seen>BigInt(limit))throw new AppError('ARTIFACT_SIZE_MISMATCH','Archive bytes exceed the published size.')
   hash.update(chunk)
   for(let offset=0;offset<chunk.byteLength;offset+=65536){if(pending)yield pending;pending=chunk.subarray(offset,Math.min(offset+65536,chunk.byteLength))}
  }

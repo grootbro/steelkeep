@@ -30,10 +30,11 @@ async function stream(id:string){
   return
  }
  const a=await job(id)
- if(!a.manifest?.data||Number(a.size)>256*1024*1024)throw Error()
+ const size=Number(a.size)
+ if(!a.manifest?.data||!Number.isSafeInteger(size)||size<1)throw Error()
  const storage=await db.selectFrom('connections').selectAll().where('id','=',a.storage_id).executeTakeFirstOrThrow()
- const signal=AbortSignal.timeout(360000)
- const source=await openStoredArchive(db,storage,a.object_key,signal)
+ const signal=AbortSignal.timeout(60*60*1000)
+ const source=await openStoredArchive(db,storage,a.object_key,signal,size)
  try{
   if(source.length!==Number(a.size))throw Error()
   const {format,engine,serverVersion,data}=a.manifest
@@ -42,7 +43,7 @@ async function stream(id:string){
   const header=JSON.stringify({format,engine,serverVersion,data,...extra})
   if(Buffer.byteLength(header)>=2*1024**2)throw Error()
   await send(header+'\n')
-  for await(const chunk of verifiedArchive(source.body,a,signal))await send(chunk)
+  for await(const chunk of verifiedArchive(source.body,a,signal,size))await send(chunk)
   await audit(db,'restore-check-runner','restore_check.download_verified',id)
  }finally{source.close()}
 }

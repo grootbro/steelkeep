@@ -10,18 +10,20 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+from pathlib import Path
 import re
 import resource
 import secrets
-import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_resources
+
 MIB = 1024 ** 2
-MAX_BYTES = 256 * MIB
 LABEL = 'dev.steelkeep.postgres-check=v1'
 PREFIX = 'steelkeep-pg-check-'
 USER = 'sk_import'
@@ -36,6 +38,20 @@ class Failure(Exception):
 def require(condition, error):
     if not condition:
         raise Failure(error)
+
+
+def require_space(path, amount):
+    try:
+        check_resources.require_space(path, amount)
+    except OSError:
+        raise Failure('INSUFFICIENT_SPACE') from None
+
+
+def db_budget_mib():
+    try:
+        return check_resources.db_budget_mib()
+    except OSError:
+        raise Failure('INSUFFICIENT_MEMORY') from None
 
 
 def output_limit():
@@ -64,18 +80,18 @@ def cleanup():
         created = datetime.fromisoformat(item['Created'].replace('Z', '+00:00'))
         if (item['Id'] == cid and re.fullmatch('/' + PREFIX + '[a-f0-9]{32}', item['Name'])
                 and item['Config']['Labels'].get(LABEL.split('=')[0]) == 'v1'
-                and (datetime.now(timezone.utc) - created).total_seconds() > 900):
+                and (datetime.now(timezone.utc) - created).total_seconds() > check_resources.TIMEOUT + 300):
             docker('rm', '-fv', cid, error='SANDBOX_CLEANUP_FAILED')
             removed += 1
     return {'removed': removed}
 
 
 # No TCP listener. Provision once, then allow only the dedicated import role.
-BOOT = """
+BOOT = f"""
 umask 077
 initdb -D "$PGDATA" --no-sync --encoding=UTF8 --locale=C --auth-local=trust --auth-host=reject >/dev/null
 exec postgres -D "$PGDATA" -h '' -k /tmp -c shared_buffers=32MB -c max_connections=10 \
-  -c max_parallel_workers=0 -c statement_timeout=240000 -c jit=off -c temp_file_limit=131072
+  -c max_parallel_workers=0 -c statement_timeout={check_resources.TIMEOUT * 1000} -c jit=off
 """
 INIT = """
 psql -Xqtw -v ON_ERROR_STOP=1 -h /tmp -U postgres -d postgres \
@@ -96,13 +112,14 @@ def sandbox(image):
     volumes = list(spec['Config'].get('Volumes') or {})
     require(volumes in [['/var/lib/postgresql'], ['/var/lib/postgresql/data']], 'SANDBOX_FAILED')
     root = volumes[0]
+    memory = db_budget_mib()
     name = PREFIX + secrets.token_hex(16)
     cid = docker('create', '--pull=never', '--name', name, '--label', LABEL, '--network=none',
                  '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=postgres',
-                 '--memory=1536m', '--memory-swap=1536m', '--cpus=1', '--pids-limit=64',
+                 f'--memory={memory}m', f'--memory-swap={memory}m', '--cpus=1', '--pids-limit=64',
                  '--ulimit', 'core=0:0', '--log-driver=none', '--no-healthcheck',
-                 '--tmpfs', root + ':rw,nosuid,nodev,noexec,mode=1777,size=1g',
-                 '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=272m',
+                 '--tmpfs', root + f':rw,nosuid,nodev,noexec,mode=1777,size={memory - 512}m',
+                 '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=32m',
                  '-e', 'PGDATA=' + root + '/check', '--entrypoint=/bin/sh',
                  spec['Id'], '-ecu', BOOT).decode().strip()
     require(re.fullmatch('[a-f0-9]{64}', cid), 'SANDBOX_FAILED')
@@ -125,31 +142,43 @@ def sandbox(image):
         docker('rm', '-fv', cid, error='SANDBOX_CLEANUP_FAILED')
 
 
-def read_archive(stream, output, size, sha256):
+def stage_archive(stream, output, size, sha256):
+    """Stage one private, seekable copy. Reserve space for remaining bytes at each write."""
     require(isinstance(size, int) and size > 0, 'INVALID_ARCHIVE')
-    require(size <= MAX_BYTES, 'ARCHIVE_TOO_LARGE')
     require(isinstance(sha256, str) and re.fullmatch('[a-f0-9]{64}', sha256), 'CHECKSUM_MISMATCH')
-    require(shutil.disk_usage(tempfile.gettempdir()).free >= 8192 * MIB + size, 'SANDBOX_FAILED')
-    digest = hashlib.sha256()
+    scratch = tempfile.gettempdir()
+    require_space(scratch, size)
     remaining = size
     while remaining:
         part = stream.read(min(MIB, remaining))
         require(part, 'SIZE_MISMATCH')
-        output.write(part)
-        digest.update(part)
+        require_space(scratch, remaining)
+        try:
+            require(output.write(part) == len(part), 'INSUFFICIENT_SPACE')
+        except OSError:
+            raise Failure('INSUFFICIENT_SPACE') from None
         remaining -= len(part)
     require(not stream.read(1), 'SIZE_MISMATCH')
+    # Verify the complete staged bytes, independently of the web stream hash.
+    output.seek(0)
+    digest = hashlib.sha256()
+    while block := output.read(MIB):
+        digest.update(block)
     require(digest.hexdigest() == sha256, 'CHECKSUM_MISMATCH')
     output.seek(0)
+
+
+def read_archive(stream, output, size, sha256):
+    stage_archive(stream, output, size, sha256)
     require(output.read(5) == b'PGDMP', 'INVALID_ARCHIVE')
     output.seek(0)
 
 
-def restore(cid, major, dump, sha256):
-    copied = docker('exec', '-i', cid, '/bin/sh', '-ecu',
-                    'umask 077; cat > /tmp/archive; sha256sum /tmp/archive', stdin=dump, timeout=90)
-    require(copied.split()[0].decode() == sha256, 'CHECKSUM_MISMATCH')
-    listing = docker('exec', cid, 'pg_restore', '--list', '/tmp/archive', error='INVALID_ARCHIVE')
+def restore(cid, major, dump):
+    # Read the TOC via stdin and replay the same private descriptor for restore.
+    # Only the filtered TOC and PostgreSQL socket need room in the container's /tmp.
+    listing = docker('exec', '-i', cid, 'pg_restore', '--list', stdin=dump,
+                     timeout=check_resources.TIMEOUT, error='INVALID_ARCHIVE')
     versions = re.findall(rb'^;\s+Dumped (?:from database|by pg_dump) version: (\d+)\.', listing, re.M)
     require(versions == [str(major).encode()] * 2, 'VERSION_MISMATCH')
     # Same default public schema and trusted extension profile as NativeAdapter.
@@ -166,9 +195,10 @@ def restore(cid, major, dump, sha256):
         toc.append(line)
     require(toc, "NO_DATA")
     docker('exec', '-i', cid, '/bin/sh', '-ceu', 'umask 077; cat > /tmp/toc', payload=b'\n'.join(toc)+b'\n')
-    docker('exec', cid, 'pg_restore', '--exit-on-error', '--no-owner', '--no-acl', '--no-tablespaces',
+    dump.seek(0)
+    docker('exec', '-i', cid, 'pg_restore', '--exit-on-error', '--no-owner', '--no-acl', '--no-tablespaces',
            '--single-transaction', '--no-password', '-h', '/tmp', '-U', USER, '-d', DB,
-           '--use-list=/tmp/toc', '/tmp/archive', timeout=300, error='RESTORE_FAILED')
+           '--use-list=/tmp/toc', stdin=dump, timeout=check_resources.TIMEOUT, error='RESTORE_FAILED')
 
 
 # Match NativeAdapter.pgManifest, including session settings, qualified names,
@@ -216,7 +246,7 @@ COMMIT;
 
 def validate(cid, major, manifest):
     result = json.loads(docker('exec', '-i', cid, *PSQL, payload=CHECK.encode(),
-                               timeout=260, error='VALIDATION_FAILED'))
+                               timeout=check_resources.TIMEOUT, error='VALIDATION_FAILED'))
     if manifest is not None:
         require(isinstance(manifest, dict) and manifest.get('format') == 1
                 and manifest.get('engine') == 'postgres' and str(manifest.get('serverVersion')).startswith(str(major)+'.')
@@ -246,7 +276,8 @@ def main():
     with tempfile.TemporaryFile(buffering=0) as dump:
         read_archive(sys.stdin.buffer, dump, args.size, args.sha256)
         with sandbox(args.image) as (cid, major):
-            restore(cid, major, dump, args.sha256)
+            restore(cid, major, dump)
+            dump.close()
             tables, rows = validate(cid, major, manifest)
     return dict(sha256=args.sha256, size=args.size, tables=tables, rows=rows)
 
@@ -258,7 +289,7 @@ def interrupted(*_):
 if __name__ == '__main__':
     signal.signal(signal.SIGALRM, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
-    signal.alarm(600)
+    signal.alarm(check_resources.TIMEOUT)
     try:
         print(json.dumps(main()))
     except (Exception, KeyboardInterrupt) as exc:

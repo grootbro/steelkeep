@@ -47,11 +47,11 @@ export async function storedHead(db:Kysely<Schema>,row:StoredConnection,key:stri
  const c=row.config as StorageConfig,client=storageClient(c,unseal<S3Secret>(row.secret))
  try{return await client.send(new HeadObjectCommand({Bucket:c.bucket,Key:key}),{abortSignal:signal})}finally{client.destroy()}
 }
-export async function openStoredArchive(db:Kysely<Schema>,row:StoredConnection,key:string,signal:AbortSignal){
+export async function openStoredArchive(db:Kysely<Schema>,row:StoredConnection,key:string,signal:AbortSignal,recordedSize?:number){
  if(row.kind==='google_drive_storage'){
   const client=driveClient(db,row,signal),file=await client.metadata(key)
   if(file.trashed||!file.parents?.includes(String(row.config.folderId)))throw new AppError('DRIVE_ARCHIVE_MOVED','The archive is trashed or outside its configured folder.',409)
-  const value=await client.download(file),body=Readable.from(value.body)
+  const value=await client.download(file,recordedSize),body=Readable.from(value.body)
   return {length:Number(file.size),body,close:()=>{body.destroy();value.close()}}
  }
  if(row.kind!=='s3')throw new AppError('INVALID_STORAGE','Choose S3 or Google Drive storage.')

@@ -2,6 +2,7 @@
 """Read encrypted bytes on stdin. Restore into a fresh private directory, never a device."""
 import argparse
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -34,10 +35,10 @@ def module(name):
 
 worker = module('steelkeep-file-worker')
 image = module('steelkeep-image')
-# Bound expanded output as well as compressed input. The worker and image
-# extractors also check remaining disk space and read back every restored file.
-worker.LIMIT = image.MAX = 2 * GIB
-worker.RESERVE = image.RESERVE = max(8, int(os.getenv('STEELKEEP_ARCHIVE_RESERVE_GIB', '8'))) * GIB
+# Keep the backup formats' own bounds. Both extractors recheck capacity
+# during writes and read back the recovered bytes.
+worker.RESERVE = max(8, int(os.getenv('STEELKEEP_ARCHIVE_RESERVE_GIB', '8'))) * GIB
+image.RESERVE = worker.RESERVE + worker.HEADROOM
 
 
 class Failure(Exception):
@@ -88,7 +89,7 @@ def credential(directory, plan, worker_id, kind):
 
 
 def require_space(work, amount):
-    require(shutil.disk_usage(work).free >= worker.RESERVE + amount, 'RESOURCE_LIMIT')
+    require(shutil.disk_usage(work).free >= worker.RESERVE + amount, 'INSUFFICIENT_SPACE')
 
 
 def environment(work):
@@ -101,38 +102,38 @@ def restore_folder(archive, work, fd):
     archive.unlink()  # Only the downloaded, already hashed scratch copy.
     # Do not place the key on disk or expose it to the web process. Only
     # the short-lived local decoder receives the anonymous file descriptor.
-    def restic(*args, output=None):
+    def restic(*args, target=None):
+        require_space(work, worker.HEADROOM)
         os.lseek(fd, 0, os.SEEK_SET)
         child = sp.Popen(['restic', '--no-cache', '--repo', str(work / 'repository'),
                           '--password-file', f'/proc/self/fd/{fd}', *args],
-                         stdin=sp.DEVNULL, stdout=sp.PIPE if output else sp.DEVNULL,
+                         stdin=sp.DEVNULL, stdout=sp.PIPE if target else sp.DEVNULL,
                          stderr=sp.DEVNULL, pass_fds=(fd,), cwd=work, env=environment(work))
         try:
-            if output:
+            count = 0
+            if target:
                 with child.stdout:
-                    while block := child.stdout.read(BLOCK):
-                        require(output.tell() + len(block) <= worker.LIMIT, 'RESOURCE_LIMIT')
-                        require_space(work, worker.HEADROOM)
-                        output.write(block)
-                output.flush()
-            require(child.wait(timeout=225) == 0)
+                    # Direct extraction avoids staging a second plaintext copy.
+                    # Drain TAR padding and require a successful decoder exit.
+                    count = worker.unpack(child.stdout, target)
+                    while padding := child.stdout.read(BLOCK):
+                        require(not padding.strip(b'\0'), 'INVALID_ARCHIVE')
+            while child.poll() is None:
+                try:
+                    child.wait(timeout=1)
+                except sp.TimeoutExpired:
+                    require_space(work, worker.HEADROOM)
+            require(child.returncode == 0)
+            return count
         finally:
             if child.poll() is None:
                 child.kill()
             child.wait()
 
     restic('check', '--read-data')
-    with tempfile.TemporaryFile(dir=work) as clear:
-        restic('dump', 'latest', 'files.tar', output=clear)
-        # Avoid retaining a second copy of the repository while extracting.
-        shutil.rmtree(work / 'repository')
-        size = os.fstat(clear.fileno()).st_size
-        require(0 < size <= worker.LIMIT, 'RESOURCE_LIMIT')
-        require_space(work, size + worker.HEADROOM)
-        target = work / 'recovered'
-        target.mkdir(mode=0o700)
-        clear.seek(0)
-        return worker.unpack(clear, target)
+    target = work / 'recovered'
+    target.mkdir(mode=0o700)
+    return restic('dump', 'latest', 'files.tar', target=target)
 
 
 def restore_images(archive, work, fd):
@@ -146,7 +147,14 @@ def restore_images(archive, work, fd):
             decrypt.stdout.close()
             try:
                 with expand.stdout, contextlib.redirect_stdout(io.StringIO()):
-                    image.recover(expand.stdout, target)
+                    try:
+                        image.recover(expand.stdout, target)
+                    except ValueError as exc:
+                        if str(exc) == 'Insufficient recovery space':
+                            raise Failure('INSUFFICIENT_SPACE') from None
+                        # A concurrent writer can exhaust the reserve mid-disk.
+                        require_space(work, worker.HEADROOM + 64 * image.BLOCK)
+                        raise
                 require(expand.wait(timeout=15) == 0 and decrypt.wait(timeout=15) == 0)
             finally:
                 if expand.poll() is None:
@@ -161,9 +169,12 @@ def restore_images(archive, work, fd):
 
 
 def verify(args, source, key, scratch):
-    require(0 < args.size <= GIB, 'ARCHIVE_TOO_LARGE')
+    require(args.size > 0, 'SIZE_MISMATCH')
     require(re.fullmatch('[0-9a-f]{64}', args.sha256), 'CHECKSUM_MISMATCH')
-    require_space(scratch, 2 * args.size + worker.HEADROOM)
+    # Only Restic has a second encrypted copy while unpacking the repository.
+    # The image decoder checks the declared raw sizes before creating files.
+    staging = args.size if args.format == 'restic-tar' else 0
+    require_space(scratch, args.size + staging + worker.HEADROOM)
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
         work = Path(directory)
         archive = work / 'archive'
@@ -173,7 +184,7 @@ def verify(args, source, key, scratch):
             while left:
                 block = source.read(min(left, BLOCK))
                 require(block, 'SIZE_MISMATCH')
-                require_space(work, worker.HEADROOM)
+                require_space(work, left + staging + worker.HEADROOM)
                 output.write(block)
                 digest.update(block)
                 left -= len(block)
@@ -183,7 +194,12 @@ def verify(args, source, key, scratch):
             secret.write(key)
             secret.seek(0)
             restore = restore_images if args.format == 'disk-image' else restore_folder
-            count = restore(archive, work, secret.fileno())
+            try:
+                count = restore(archive, work, secret.fileno())
+            except worker.Failure as exc:
+                if str(exc) == 'DISK_SPACE':
+                    raise Failure('INSUFFICIENT_SPACE') from None
+                raise Failure('INVALID_ARCHIVE') from None
         require(count > 0, 'NO_DATA')
         return {'sha256': digest.hexdigest(), 'size': args.size, 'tables': 1, 'rows': count}
 
@@ -209,10 +225,22 @@ def main():
     os.setuid(nobody.pw_uid)
     os.chdir('/tmp')
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (worker.LIMIT, worker.LIMIT))
+    scratch = Path(os.getenv('STEELKEEP_CHECK_SCRATCH', '/tmp'))
+    require(scratch.is_absolute() and scratch.resolve(strict=True) == scratch, 'SANDBOX_UNAVAILABLE')
+    require_space(scratch, worker.HEADROOM)
+    ceiling = shutil.disk_usage(scratch).free - worker.RESERVE
+    soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
+    if soft != resource.RLIM_INFINITY:
+        ceiling = min(ceiling, soft)
+    require(ceiling > 0, 'INSUFFICIENT_SPACE')
+    resource.setrlimit(resource.RLIMIT_FSIZE, (ceiling, ceiling))
     signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(620)
-    return verify(args, sys.stdin.buffer, key, Path('/tmp'))
+    signal.signal(signal.SIGTERM, timeout)
+    signal.alarm(max(1, int(os.getenv('STEELKEEP_CHECK_TIMEOUT_SECONDS', '3600'))))
+    try:
+        return verify(args, sys.stdin.buffer, key, scratch)
+    finally:
+        signal.alarm(0)
 
 
 if __name__ == '__main__':
@@ -224,6 +252,8 @@ if __name__ == '__main__':
         result = {'error': 'SANDBOX_TIMEOUT'}
     except FileNotFoundError:
         result = {'error': 'SANDBOX_UNAVAILABLE'}
+    except OSError as exc:
+        result = {'error': 'INSUFFICIENT_SPACE' if exc.errno in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG) else 'RESTORE_FAILED'}
     except Exception:
         result = {'error': 'RESTORE_FAILED'}
     print(json.dumps(result))

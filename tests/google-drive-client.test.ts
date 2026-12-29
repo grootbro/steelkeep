@@ -247,3 +247,15 @@ test('file workers probe the same resumable session before continuing a throttle
   :json({error:{errors:[{reason:'insufficientPermissions'}]}},403),{workerUploads:true})
  await expect(denied.uploadOrReconcileFile(upload)).rejects.toMatchObject({code:'GOOGLE_DRIVE_ACCESS_DENIED'})
 })
+
+test('restore streams bind the exact recorded size independently of source capture limits',async()=>{
+ const file=fixture({size:'2147483649'})
+ let requests=0
+ const drive=client(async()=>{requests++;return new Response('abc')},{maxFileBytes:2})
+ await expect(drive.download(file)).rejects.toMatchObject({code:'GOOGLE_DRIVE_FILE_TOO_LARGE'})
+ await expect(drive.download(file,3)).rejects.toMatchObject({code:'GOOGLE_DRIVE_FILE_CHANGED'})
+ expect(requests).toBe(0)
+ await expect(bytes(await drive.download(file,2147483649))).rejects.toMatchObject({code:'GOOGLE_DRIVE_FILE_CHANGED'})
+ expect((await bytes(await drive.download(fixture(),3))).toString()).toBe('abc')
+ expect(requests).toBe(2)
+})

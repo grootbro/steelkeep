@@ -41,7 +41,6 @@ const registry=sql`
 type Target={planId:string;engine:CheckEngine;workerId:string|null;artifactId:string|null;availability:string|null;version:string|null;size:string|null}
 function block(t:Target,profiles:string[]):CheckBlock|null{
  if(t.artifactId&&t.availability!=='present')return 'SNAPSHOT_UNAVAILABLE'
- if(Number(t.size)>(archive(t.engine)?1024:256)*1024**2)return 'ARCHIVE_TOO_LARGE'
  if(archive(t.engine)){
   if(!profiles.includes(t.engine))return 'SANDBOX_UNAVAILABLE'
   return profiles.includes('plan:'+t.planId)||t.engine==='restic-tar'&&profiles.includes('worker:'+t.workerId)?null:'ARCHIVE_KEY_REQUIRED'
@@ -65,7 +64,6 @@ function reject(code:CheckBlock){
   ARCHIVE_KEY_REQUIRED:'Install the recovery key on the isolated runner.',
   SANDBOX_UNAVAILABLE:'Configure the required restore tools on the isolated runner.',
   VERSION_MISMATCH:'No compatible sandbox for this backup version.',
-  ARCHIVE_TOO_LARGE:'This snapshot exceeds the isolated check size limit.',
   SNAPSHOT_UNAVAILABLE:'Check the latest snapshot in storage before retrying.'
  }[code],409)
 }
@@ -222,7 +220,7 @@ export async function claimCheck(db:DB,profiles:string[]=['postgres:17','postgre
    ON CONFLICT(singleton) DO UPDATE SET heartbeat_at=excluded.heartbeat_at,profiles=excluded.profiles`.execute(trx)
   for(const table of [jobTable(false),jobTable(true)]){
    const expired=await sql<Terminal>`UPDATE ${table} SET status='failed',finished_at=clock_timestamp(),error_code='RUNNER_TIMEOUT'
-    WHERE status='running' AND started_at<=clock_timestamp()-interval '1 hour' RETURNING id,plan_id,error_code`.execute(trx)
+    WHERE status='running' AND started_at<=clock_timestamp()-interval '70 minutes' RETURNING id,plan_id,error_code`.execute(trx)
    for(const job of expired.rows)await notify(trx,job)
   }
   // Both queues share a single sandbox. Collapse missed slots to one latest restore.
@@ -251,7 +249,7 @@ export async function claimCheck(db:DB,profiles:string[]=['postgres:17','postgre
  })
 }
 
-const runnerErrors=new Set(['ARCHIVE_KEY_REQUIRED','DOWNLOAD_FAILED','RESOURCE_LIMIT','RUNNER_TIMEOUT','ARCHIVE_TOO_LARGE','SANDBOX_UNAVAILABLE',
+const runnerErrors=new Set(['ARCHIVE_KEY_REQUIRED','DOWNLOAD_FAILED','RESOURCE_LIMIT','RUNNER_TIMEOUT','INSUFFICIENT_SPACE','INSUFFICIENT_MEMORY','SANDBOX_UNAVAILABLE',
  'INVALID_ARCHIVE','CHECKSUM_MISMATCH','SIZE_MISMATCH','VERSION_MISMATCH','MANIFEST_MISMATCH','RESTORE_FAILED',
  'NO_DATA','VALIDATION_FAILED','SANDBOX_FAILED','SANDBOX_TIMEOUT','SANDBOX_CLEANUP_FAILED'])
 function failure(result:CheckResult,snapshot:{sha256:string;size:string}){
@@ -264,10 +262,10 @@ function failure(result:CheckResult,snapshot:{sha256:string;size:string}){
 export async function finishCheck(db:DB,id:string,result:CheckResult){
  return locked(db,async trx=>{
   const job=(await sql<{plan_id:string;sha256:string;size:string;file:boolean;expired:boolean}>`
-   SELECT j.plan_id,a.sha256,a.size::text,false AS file,j.started_at<=clock_timestamp()-interval '1 hour' AS expired
+   SELECT j.plan_id,a.sha256,a.size::text,false AS file,j.started_at<=clock_timestamp()-interval '70 minutes' AS expired
    FROM restore_checks j JOIN artifacts a ON a.id=j.artifact_id WHERE j.id=${id} AND j.status='running'
    UNION ALL
-   SELECT j.plan_id,a.sha256,a.size::text,true,j.started_at<=clock_timestamp()-interval '1 hour'
+   SELECT j.plan_id,a.sha256,a.size::text,true,j.started_at<=clock_timestamp()-interval '70 minutes'
    FROM archive_checks j JOIN file_jobs a ON a.id=j.artifact_id AND a.plan_id=j.plan_id WHERE j.id=${id} AND j.status='running'`.execute(trx)).rows[0]
   // Terminal checks are immutable. Lost finish replies can be retried without
   // replaying a restore or sending a duplicate notification.

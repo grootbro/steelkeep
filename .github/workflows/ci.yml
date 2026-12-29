@@ -42,7 +42,7 @@ jobs:
       matrix:
         pg: [17, 18]
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -50,7 +50,24 @@ jobs:
       - run: |
           python3 -I -m py_compile scripts/steelkeep-restore-checks.py scripts/steelkeep-owner-password
           docker pull postgres:${{ matrix.pg }}-alpine
-          STEELKEEP_ACCEPTANCE=synthetic-postgres python3 -I tests/postgres-sandbox.py --image postgres:${{ matrix.pg }}-alpine
+          STEELKEEP_LARGE_RESTORE=1 STEELKEEP_ACCEPTANCE=synthetic-postgres python3 -I tests/postgres-sandbox.py --image postgres:${{ matrix.pg }}-alpine
+
+  large-server-archives:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          if test -s /etc/apt/sources.list.d/ubuntu.sources; then
+            echo 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources"; Dir::Etc::sourceparts "-";' | sudo tee /etc/apt/apt.conf.d/99steelkeep-ci >/dev/null
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends restic age zstd
+          df -h /tmp
+          STEELKEEP_ACCEPTANCE=synthetic-restic STEELKEEP_LARGE_RESTORE=1 python3 -I tests/server-archive-sandbox.py
 
   engine-checks:
     if: ${{ github.event_name != 'workflow_dispatch' }}
@@ -69,7 +86,7 @@ jobs:
           persist-credentials: false
       - run: |
           docker pull "${{ matrix.image }}"
-          STEELKEEP_ACCEPTANCE=synthetic-${{ matrix.engine }} python3 -I tests/${{ matrix.engine }}-sandbox.py --image "${{ matrix.image }}"
+          STEELKEEP_LARGE_RESTORE=1 STEELKEEP_ACCEPTANCE=synthetic-${{ matrix.engine }} python3 -I tests/${{ matrix.engine }}-sandbox.py --image "${{ matrix.image }}"
 
   postgres-native:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.postgres_native_only }}
@@ -91,6 +108,7 @@ jobs:
       - run: bun run typecheck:acceptance
       - run: bun run test
       - run: python3 -I tests/host-capacity.py
+      - run: python3 -I tests/check-resources.py
       - name: Use Ubuntu package sources on the disposable runner
         run: |
           if test -s /etc/apt/sources.list.d/ubuntu.sources; then

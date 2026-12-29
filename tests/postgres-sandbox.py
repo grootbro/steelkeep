@@ -2,11 +2,13 @@
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from unittest.mock import patch
 from datetime import datetime, timezone
 
@@ -41,6 +43,64 @@ def snapshot(cid):
                           '--no-tablespaces', '-h', '/tmp', '-U', sandbox.USER, '-d', sandbox.DB)
 
 
+def check_space_guard():
+    chunk = b'x' * sandbox.MIB
+    stream, staged = io.BytesIO(chunk * 2), io.BytesIO()
+    # A concurrent write can exhaust the available budget after admission.
+    with patch.object(sandbox.check_resources, 'require_space', side_effect=[None, None, OSError()]):
+        try:
+            sandbox.stage_archive(stream, staged, 2 * sandbox.MIB, 'a' * 64)
+        except sandbox.Failure as exc:
+            assert str(exc) == 'INSUFFICIENT_SPACE'
+        else:
+            raise AssertionError('Insufficient space must stop staging')
+    assert staged.tell() == sandbox.MIB
+
+
+def check_large():
+    # An uncompressed native dump exceeds both the old 256 MiB admission limit
+    # and the old 272 MiB container staging area. Keep the test client streaming.
+    count, width = 560, 512 * 1024
+    sandbox.require_space(tempfile.gettempdir(), 600 * sandbox.MIB)
+    body = b'x' * width
+    totals = [0, 0]
+    for index in range(1, count + 1):
+        row = b'{"id":%d,"body":"' % index + body + b'"}'
+        digest = hashlib.md5(row, usedforsecurity=False).digest()
+        for half in (0, 1):
+            totals[half] += int.from_bytes(digest[8 * half:8 * half + 8], 'big', signed=True)
+    with tempfile.TemporaryFile() as stream:
+        with sandbox.sandbox(args.image) as (cid, major):
+            manifest = dict(format=1, engine='postgres', serverVersion=f'{major}.0',
+                            data={'"public"."large_probe"': dict(rows=str(count), hash_a=str(totals[0]),
+                                                                  hash_b=str(totals[1]))})
+            stream.write(json.dumps(manifest).encode() + b'\n')
+            stream.flush()
+            start = stream.tell()
+            sandbox.docker('exec', '-i', cid, *sandbox.PSQL, payload=f"""
+                CREATE TABLE large_probe(id integer PRIMARY KEY, body text);
+                ALTER TABLE large_probe ALTER COLUMN body SET STORAGE EXTERNAL;
+                INSERT INTO large_probe SELECT i,repeat('x',{width}) FROM generate_series(1,{count}) AS t(i);
+            """.encode(), timeout=120)
+            subprocess.run(['docker', 'exec', cid, 'pg_dump', '-Fc', '-Z0', '--no-owner', '--no-acl',
+                            '--no-tablespaces', '-h', '/tmp', '-U', sandbox.USER, '-d', sandbox.DB],
+                           stdout=stream, stderr=subprocess.DEVNULL, timeout=120, check=True)
+        size = stream.seek(0, os.SEEK_END) - start
+        assert size > 272 * sandbox.MIB, size
+        stream.seek(start)
+        digest = hashlib.sha256()
+        while chunk := stream.read(sandbox.MIB):
+            digest.update(chunk)
+        stream.seek(0)
+        result = subprocess.run([sys.executable, '-I', str(script), '--image', args.image, '--manifest-prefix',
+                                 '--sha256', digest.hexdigest(), '--size', str(size)],
+                                stdin=stream, capture_output=True, timeout=240)
+        summary = json.loads(result.stdout)
+        assert not result.stderr and result.returncode == 0, summary
+        assert summary == dict(sha256=digest.hexdigest(), size=size, tables=1, rows=count), summary
+        print(f'PG{major}: restored {size} bytes and matched independent SHA-256 and all {count} rows.')
+
+
 def check_cleanup():
     ids = [ch * 64 for ch in 'abcd']
     removed = []
@@ -62,6 +122,7 @@ def check_cleanup():
 
 
 check_cleanup()
+check_space_guard()
 with sandbox.sandbox(args.image) as (cid, major):
     fields = json.loads(sandbox.docker('inspect', cid))[0]
     assert fields['HostConfig']['NetworkMode'] == 'none' and not fields['HostConfig']['Privileged']
@@ -89,9 +150,10 @@ check(dump, manifest)
 check(dump, manifest, 'CHECKSUM_MISMATCH', sha='0' * 64)
 check(dump, manifest, 'SIZE_MISMATCH', size=len(dump) + 1)
 check(dump, manifest, 'SIZE_MISMATCH', size=len(dump) - 1)
-check(dump, manifest, 'ARCHIVE_TOO_LARGE', size=257 * sandbox.MIB)
 check(b'not a custom archive', manifest, 'INVALID_ARCHIVE')
 data['hash_b'] = 'wrong'
 check(dump, manifest, 'MANIFEST_MISMATCH')
 check(empty, None, 'NO_DATA')
+if os.getenv('STEELKEEP_LARGE_RESTORE') == '1':
+    check_large()
 print(f'PG{major} isolated custom restore: SHA-256, Unicode, bytea, pg_trgm and row digests passed. Invalid inputs rejected.')

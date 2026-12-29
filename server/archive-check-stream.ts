@@ -23,12 +23,12 @@ export async function streamArchive(db:Kysely<Schema>,jobId:string,send:Send){
     j.format,j.manifest_sha256 AS "manifestSha256",j.part_count AS "partCount"
   FROM file_jobs j JOIN file_plans p ON j.plan_id=p.id WHERE j.id=${jobId} AND ${publishedFile}
  `.execute(db)).rows[0]
- requireMatch(job&&job.size<=1024**3)
+ requireMatch(job&&Number.isSafeInteger(job.size)&&job.size>0)
  const storage=await db.selectFrom('connections').selectAll().where('id','=',job.storage)
    .where('kind','=','google_drive_storage').executeTakeFirstOrThrow()
  const folder=storage.config.folderId
  requireMatch(typeof folder==='string'&&folder.length>0)
- const signal=AbortSignal.timeout(420000),client=driveClient(db,storage,signal)
+ const signal=AbortSignal.timeout(60*60*1000),client=driveClient(db,storage,signal)
  const hash=createHash('sha256')
  let total=0
 
@@ -40,7 +40,7 @@ export async function streamArchive(db:Kysely<Schema>,jobId:string,send:Send){
    &&file.parents.length===1&&file.parents[0]===folder&&(!file.sha256Checksum||file.sha256Checksum===digest)
    &&Object.entries({...tags,jobId,sha256:digest}).every(([key,value])=>file.appProperties?.[key]===value))
   // Always read all bytes even when Drive supplies a matching SHA-256.
-  const content=await client.download(file),check=createHash('sha256')
+  const content=await client.download(file,expected),check=createHash('sha256')
   let received=0
   try{
    for await(const chunk of content.body){

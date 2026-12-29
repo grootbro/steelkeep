@@ -6,62 +6,26 @@ Only aggregate counts and archive identity leave the verifier on success.
 """
 import argparse
 from contextlib import contextmanager
-from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
+from pathlib import Path
 import re
-import resource
 import secrets
-import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 
-MIB = 1024 ** 2
-LABEL = 'dev.steelkeep.mongodb-check=v1'
-PREFIX = 'steelkeep-mongodb-check-'
+# Share staging, timeout and Docker safeguards, keeping cleanup labels private.
+spec = importlib.util.spec_from_file_location('sandbox', Path(__file__).with_name('postgres-sandbox.py'))
+base = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(base)
+base.LABEL = 'dev.steelkeep.mongodb-check=v1'
+base.PREFIX = 'steelkeep-mongodb-check-'
+Failure, require, docker = base.Failure, base.require, base.docker
 SHELL = ['mongosh', '--quiet', '--norc', '--eval']
-
-
-class Failure(Exception):
-    pass
-
-
-def require(ok, code):
-    if not ok:
-        raise Failure(code)
-
-
-def limit_output():
-    resource.setrlimit(resource.RLIMIT_FSIZE, (4 * MIB, 4 * MIB))
-
-
-def docker(*args, stdin=None, timeout=30, error='SANDBOX_FAILED'):
-    try:
-        with tempfile.TemporaryFile() as out:
-            proc = subprocess.run(['docker', *args], stdin=stdin or subprocess.DEVNULL, stdout=out,
-                                  stderr=subprocess.DEVNULL, timeout=timeout, preexec_fn=limit_output)
-            require(proc.returncode == 0 and out.tell() < 4 * MIB, error)
-            out.seek(0)
-            return out.read()
-    except subprocess.TimeoutExpired:
-        raise Failure('SANDBOX_TIMEOUT') from None
-
-
-def cleanup():
-    removed = 0
-    for cid in docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + LABEL).decode().splitlines():
-        require(re.fullmatch('[a-f0-9]{64}', cid), 'SANDBOX_CLEANUP_FAILED')
-        item = json.loads(docker('inspect', '--type=container', cid))[0]
-        created = datetime.fromisoformat(item['Created'].replace('Z', '+00:00'))
-        if (item['Id'] == cid and re.fullmatch('/' + PREFIX + '[a-f0-9]{32}', item['Name'])
-                and item['Config']['Labels'].get(LABEL.split('=')[0]) == 'v1'
-                and (datetime.now(timezone.utc) - created).total_seconds() > 900):
-            docker('rm', '-fv', cid, error='SANDBOX_CLEANUP_FAILED')
-            removed += 1
-    return {'removed': removed}
 
 
 @contextmanager
@@ -72,14 +36,17 @@ def sandbox(image):
     # Explicit tmpfs for both image volumes prevents anonymous disk volumes.
     require(set(spec['Config'].get('Volumes') or {}) == {'/data/db', '/data/configdb'},
             'SANDBOX_UNAVAILABLE')
-    name = PREFIX + secrets.token_hex(16)
-    cid = docker('create', '--pull=never', '--name', name, '--label', LABEL, '--network=none',
+    name = base.PREFIX + secrets.token_hex(16)
+    # Reserve room for WiredTiger, mongorestore and the streaming data verifier.
+    memory = base.db_budget_mib()
+    require(memory >= 2048, 'RESOURCE_LIMIT')
+    cid = docker('create', '--pull=never', '--name', name, '--label', base.LABEL, '--network=none',
                  '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=mongodb',
-                 '--memory=2048m', '--memory-swap=2048m', '--cpus=1', '--pids-limit=160',
+                 f'--memory={memory}m', f'--memory-swap={memory}m', '--cpus=1', '--pids-limit=160',
                  '--ulimit', 'core=0:0', '--log-driver=none', '--no-healthcheck',
-                 '--tmpfs', '/data/db:rw,nosuid,nodev,noexec,mode=1777,size=1g',
+                 '--tmpfs', f'/data/db:rw,nosuid,nodev,noexec,mode=1777,size={memory-1024}m',
                  '--tmpfs', '/data/configdb:rw,nosuid,nodev,noexec,mode=1777,size=8m',
-                 '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=384m',
+                 '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=128m',
                  '-e', 'HOME=/tmp', '-e', 'MONGOSH_DISABLE_TELEMETRY=1', '-e', 'GOMAXPROCS=2',
                  '--entrypoint=mongod', spec['Id'], '--bind_ip', '127.0.0.1', '--nounixsocket',
                  '--noscripting', '--wiredTigerCacheSizeGB', '0.25',
@@ -104,9 +71,9 @@ def sandbox(image):
 
 
 def read_manifest(stream):
-    line = stream.readline(2 * MIB + 2)
+    line = stream.readline(2 * base.MIB + 2)
     error = 'MANIFEST_MISMATCH'
-    require(line.endswith(b'\n') and len(line) <= 2 * MIB + 1, error)
+    require(line.endswith(b'\n') and len(line) <= 2 * base.MIB + 1, error)
     try:
         m = json.loads(line)
     except ValueError:
@@ -136,21 +103,7 @@ def read_manifest(stream):
 
 
 def read_archive(stream, output, size, sha256):
-    require(isinstance(size, int) and size > 0, 'INVALID_ARCHIVE')
-    require(size <= 256 * MIB, 'ARCHIVE_TOO_LARGE')
-    require(isinstance(sha256, str) and re.fullmatch('[a-f0-9]{64}', sha256), 'CHECKSUM_MISMATCH')
-    require(shutil.disk_usage(tempfile.gettempdir()).free >= 8192 * MIB + size, 'RESOURCE_LIMIT')
-    digest = hashlib.sha256()
-    remaining = size
-    while remaining:
-        part = stream.read(min(MIB, remaining))
-        require(part, 'SIZE_MISMATCH')
-        output.write(part)
-        digest.update(part)
-        remaining -= len(part)
-    require(not stream.read(1), 'SIZE_MISMATCH')
-    require(digest.hexdigest() == sha256, 'CHECKSUM_MISMATCH')
-    output.seek(0)
+    base.stage_archive(stream, output, size, sha256)
     require(output.read(3) == b'\x1f\x8b\x08', 'INVALID_ARCHIVE')
     output.seek(0)
 
@@ -160,7 +113,7 @@ def read_archive(stream, output, size, sha256):
 # sequence of each record to preserve field order, duplicate names and types.
 # As in MongoSession.manifest, keep compound index keys ordered.
 CHECK = r"""
-const fs = require('fs'), crypto = require('crypto'), child = require('child_process');
+const crypto = require('crypto');
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 function sorted(x) {
   if (Array.isArray(x)) return x.map(sorted);
@@ -172,9 +125,7 @@ const names = db.adminCommand({listDatabases:1, nameOnly:true}).databases.map(d=
 if (names.length!==1 || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/.test(names[0])) quit(1);
 const target = db.getSiblingDB(names[0]), records = target.getCollectionInfos();
 if (!records.length || records.length>500) quit(1);
-const data = Object.create(null), objects = Object.create(null);
-let total = 0, totalBytes = 0;
-const mod = 1n<<256n, file = '/tmp/sk-bson';
+const objects = Object.create(null);
 for (const info of records) {
   const name = info.name, options = info.options || {};
   if (!/^[a-zA-Z_][a-zA-Z0-9_.-]{0,119}$/.test(name) || name.startsWith('system.') ||
@@ -185,36 +136,45 @@ for (const info of records) {
   const normalized = indexes.map(({ns,key,...rest})=>({...rest,key:Object.entries(key||{})}))
     .sort((a,b)=>String(a.name).localeCompare(String(b.name)));
   objects[name] = digest(JSON.stringify(sorted(EJSON.serialize({type:info.type,options,indexes:normalized},{relaxed:false}))));
-  const fd = fs.openSync(file, 'wx+', 0o600);
-  let count=0, sum=0n, squares=0n;
-  try {
-    const run = child.spawnSync('mongodump', ['--db',names[0],'--collection',name,'--out=-','--quiet'],
-                                {stdio:['ignore',fd,'ignore'],timeout:90000});
-    if (run.status!==0) quit(1);
-    const size = fs.fstatSync(fd).size;
-    totalBytes += size;
-    if (totalBytes>2147483648) quit(1);
-    let pos=0;
-    const len = Buffer.alloc(4);
-    while (pos<size) {
-      if (fs.readSync(fd,len,0,4,pos)!==4) quit(1);
-      const n = len.readInt32LE(0);
-      if (n<5 || n>16777216 || pos+n>size || ++total>5000000) quit(1);
-      const raw=Buffer.allocUnsafe(n);
-      if (fs.readSync(fd,raw,0,n,pos)!==n || raw[n-1]!==0) quit(1);
-      const h=BigInt('0x'+digest(raw));
-      sum=(sum+h)%mod; squares=(squares+h*h)%mod;
-      pos+=n; count++;
-    }
-  } finally {
-    fs.closeSync(fd);
-    fs.unlinkSync(file);
-  }
-  data[name]={documents:String(count),bsonHashSum:sum.toString(16).padStart(64,'0'),
-              bsonHashSquares:squares.toString(16).padStart(64,'0')};
 }
-print(JSON.stringify({database:names[0],data,objects,total}));
+print(JSON.stringify({database:names[0],objects}));
 """
+
+
+def verify_bson(cid, manifest):
+    # Only validated namespaces that match the restored catalog reach the CLI.
+    # Consume the native stream directly. No BSON goes to a file, stdout or logs.
+    total = 0
+    for name, expected in manifest['data'].items():
+        command = ['docker', 'exec', cid, 'mongodump', '--db=' + manifest['database'],
+                   '--collection=' + name, '--out=-', '--quiet']
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as proc:
+            count = sum_hash = squares = 0
+            try:
+                while header := proc.stdout.read(4):
+                    require(len(header) == 4, 'VALIDATION_FAILED')
+                    length = int.from_bytes(header, 'little', signed=True)
+                    require(5 <= length <= 16 * base.MIB, 'VALIDATION_FAILED')
+                    body = proc.stdout.read(length - 4)
+                    require(len(body) == length - 4 and body[-1] == 0, 'VALIDATION_FAILED')
+                    digest = hashlib.sha256(header)
+                    digest.update(body)
+                    value = int.from_bytes(digest.digest(), 'big')
+                    sum_hash = (sum_hash + value) % (1 << 256)
+                    squares = (squares + value * value) % (1 << 256)
+                    total += 1
+                    count += 1
+                    require(total <= 5_000_000, 'RESOURCE_LIMIT')
+                require(proc.wait() == 0, 'VALIDATION_FAILED')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        actual = dict(documents=str(count), bsonHashSum=f'{sum_hash:064x}',
+                      bsonHashSquares=f'{squares:064x}')
+        require(actual == expected, 'MANIFEST_MISMATCH')
+    require(total > 0, 'NO_DATA')
+    return total
 
 
 def main():
@@ -226,7 +186,7 @@ def main():
     parser.add_argument('--cleanup', action='store_true')
     args = parser.parse_args()
     if args.cleanup:
-        return cleanup()
+        return base.cleanup()
     require(args.manifest_prefix, 'MANIFEST_MISMATCH')
     manifest = read_manifest(sys.stdin.buffer)
     with tempfile.TemporaryFile(buffering=0) as dump:
@@ -238,21 +198,18 @@ def main():
                    '--nsExclude=admin.*', '--nsExclude=local.*', '--nsExclude=config.*',
                    '--stopOnError', '--maintainInsertionOrder', '--numParallelCollections=1',
                    '--numInsertionWorkersPerCollection=1', '--writeConcern={"w":1,"j":true}',
-                   '--quiet', stdin=dump, timeout=260, error='RESTORE_FAILED')
-            actual = json.loads(docker('exec', cid, *SHELL, CHECK, timeout=260, error='VALIDATION_FAILED'))
-            require(all(actual.get(k) == manifest[k] for k in ('data', 'objects', 'database')), 'MANIFEST_MISMATCH')
-            require(0 < actual['total'] <= 5_000_000, 'NO_DATA')
-    return dict(sha256=args.sha256, size=args.size, tables=len(actual['data']), rows=actual['total'])
-
-
-def interrupted(*_):
-    raise Failure('SANDBOX_TIMEOUT')
+                   '--quiet', stdin=dump, timeout=base.check_resources.TIMEOUT, error='RESTORE_FAILED')
+            dump.close()  # Free the checked archive before reading back BSON.
+            actual = json.loads(docker('exec', cid, *SHELL, CHECK, timeout=base.check_resources.TIMEOUT, error='VALIDATION_FAILED'))
+            require(all(actual.get(k) == manifest[k] for k in ('objects', 'database')), 'MANIFEST_MISMATCH')
+            total = verify_bson(cid, manifest)
+    return dict(sha256=args.sha256, size=args.size, tables=len(manifest['data']), rows=total)
 
 
 if __name__ == '__main__':
-    signal.signal(signal.SIGALRM, interrupted)
-    signal.signal(signal.SIGTERM, interrupted)
-    signal.alarm(600)
+    signal.signal(signal.SIGALRM, base.interrupted)
+    signal.signal(signal.SIGTERM, base.interrupted)
+    signal.alarm(base.check_resources.TIMEOUT)
     try:
         print(json.dumps(main()))
     except (Exception, KeyboardInterrupt) as exc:

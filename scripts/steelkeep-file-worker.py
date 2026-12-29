@@ -247,7 +247,7 @@ def unpack(stream, target, repository=False):
     """Only create regular files and directories under an exclusive, private directory."""
     directories = []
     total = files = 0
-    with tarfile.open(fileobj=stream, mode='r:') as tar:
+    with tarfile.open(fileobj=stream, mode='r:' if stream.seekable() else 'r|') as tar:
         for count, item in enumerate(tar, 1):
             parts = item.name.split('/')
             require(count <= (500000 if repository else MAX_ENTRIES) and 0 < len(parts) <= 48,

@@ -149,11 +149,16 @@ export class GoogleDriveClient{
   }finally{close();reader?.releaseLock()}}
   return {body:body(),size:expected??length,close}
  }
- async download(file:DriveFile){
+ async download(file:DriveFile,recordedSize?:number){
+  // Only the check runner supplies the size from a pinned, published snapshot.
+  // Ordinary file capture keeps the configured ceiling.
+  if(recordedSize!==undefined&&(!Number.isSafeInteger(recordedSize)||recordedSize<1||String(recordedSize)!==file.size))
+   throw new AppError('GOOGLE_DRIVE_FILE_CHANGED','The archive size differs from the recorded snapshot.',409)
+  const limit=recordedSize??this.limit
   if(file.trashed||file.mimeType.startsWith('application/vnd.google-apps.'))throw new AppError('GOOGLE_DRIVE_UNSUPPORTED_TYPE','This Google Drive item cannot be captured as an ordinary file.',409)
   if(file.capabilities.canDownload!==true)throw new AppError('GOOGLE_DRIVE_DOWNLOAD_DENIED','The Google Drive item does not permit content download.',403)
-  if(file.size===undefined||BigInt(file.size)>BigInt(this.limit))throw new AppError('GOOGLE_DRIVE_FILE_TOO_LARGE','The Google Drive file has no bounded size or exceeds the capture limit.',409)
-  return this.content(await this.request(this.url('/files/'+driveId(file.id),{alt:'media',supportsAllDrives:'true'}),{},[],2*60*60*1000),this.limit,Number(file.size))
+  if(file.size===undefined||BigInt(file.size)>BigInt(limit))throw new AppError('GOOGLE_DRIVE_FILE_TOO_LARGE','The Google Drive file has no bounded size or exceeds the capture limit.',409)
+  return this.content(await this.request(this.url('/files/'+driveId(file.id),{alt:'media',supportsAllDrives:'true'}),{},[],2*60*60*1000),limit,Number(file.size))
  }
  async export(file:DriveFile,mimeType:string){
   if(file.trashed||file.capabilities.canDownload!==true)throw new AppError('GOOGLE_DRIVE_DOWNLOAD_DENIED','The Google Drive item does not permit content export.',403)

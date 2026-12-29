@@ -1,6 +1,6 @@
 export const checkLabels={postgres:'PostgreSQL',mysql:'MySQL',mongodb:'MongoDB','restic-tar':'Server folders','disk-image':'Disk images'} as const
 export type CheckEngine=keyof typeof checkLabels
-export type CheckBlock='ARCHIVE_KEY_REQUIRED'|'SANDBOX_UNAVAILABLE'|'VERSION_MISMATCH'|'ARCHIVE_TOO_LARGE'|'SNAPSHOT_UNAVAILABLE'
+export type CheckBlock='ARCHIVE_KEY_REQUIRED'|'SANDBOX_UNAVAILABLE'|'VERSION_MISMATCH'|'SNAPSHOT_UNAVAILABLE'
 export type CheckSettings={enabled:boolean;revision:number;frequency:'daily'|'weekly';weekday:number;hour:number}
 export type CheckResult={sha256:string;size:number;tables:number;rows:number}|{error:string}
 export type CheckJob={
