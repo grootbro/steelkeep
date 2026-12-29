@@ -96,8 +96,6 @@ def verify(job, engine, scratch):
     else:
         if not job.get('manifest'):
             return {'error': 'MANIFEST_MISMATCH'}
-        if int(job['size']) > 256 * 1024**2:
-            return {'error': 'ARCHIVE_TOO_LARGE'}
         name = IMAGES.get(engine + ':' + str(job['major']))
         if not name:
             return {'error': 'VERSION_MISMATCH'}
@@ -110,7 +108,8 @@ def verify(job, engine, scratch):
     with subprocess.Popen(WEB + ['stream', job['id']], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as source:
         try:
-            env = dict(os.environ, TMPDIR=scratch, STEELKEEP_CHECK_SCRATCH=scratch)
+            env = dict(os.environ, TMPDIR=scratch, STEELKEEP_CHECK_SCRATCH=scratch,
+                       STEELKEEP_CHECK_TIMEOUT_SECONDS=str(capacity.TIMEOUT))
             with subprocess.Popen(args, stdin=source.stdout, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, env=env) as check:
                 source.stdout.close()

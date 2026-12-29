@@ -33,3 +33,25 @@ with patch.object(c, 'available_mib', return_value=8000), patch.object(Path, 'is
     else:
         raise AssertionError('insufficient cgroup memory admitted')
 print('Large checks use available disk and memory, low-capacity jobs stop before download.')
+
+# Exercise launcher dispatch as well as preflight. No Docker access or bulk data
+# needed here: native fixtures run the subprocess side in separate jobs.
+class Opened(Exception):
+    pass
+
+
+with patch.object(c, 'available_mib', return_value=9000), patch.object(Path, 'is_file', return_value=False), \
+        patch.object(c.shutil, 'disk_usage', return_value=SimpleNamespace(free=35*c.GIB)), \
+        patch.dict(os.environ, {k: 'sha256:' + '1' * 64 for k in runner.IMAGES.values()}), \
+        patch.object(runner.subprocess, 'Popen', side_effect=Opened), patch.object(os, 'chown'):
+    for engine, major in [('postgres', '17'), ('mysql', '8.4'), ('mongodb', '8.0'),
+                          ('restic-tar', None), ('disk-image', None)]:
+        job = dict(id='fixture', engine=engine, size=str(3*c.GIB), sha256='f'*64, major=major,
+                   manifest=True, planId='test', workerId='worker')
+        try:
+            runner.run(job)
+        except Opened:
+            pass
+        else:
+            raise AssertionError('launcher still rejects large jobs: ' + engine)
+print('All large checks reached the streaming boundary.')

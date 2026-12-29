@@ -51,7 +51,7 @@ def check_space_guard():
         try:
             sandbox.stage_archive(stream, staged, 2 * sandbox.MIB, 'a' * 64)
         except sandbox.Failure as exc:
-            assert str(exc) == 'RESOURCE_LIMIT'
+            assert str(exc) == 'INSUFFICIENT_SPACE'
         else:
             raise AssertionError('Insufficient space must stop staging')
     assert staged.tell() == sandbox.MIB

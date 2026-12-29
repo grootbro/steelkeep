@@ -234,6 +234,7 @@ test('database and server checks share one runner, require matching profiles and
    expect(await claimCheck(db,folders)).toBeNull()
    expect((await plan(image.planId)).latest).toMatchObject({id:pending.id,status:'failed',error:'ARCHIVE_KEY_REQUIRED',startedAt:null})
    await sql`UPDATE file_jobs SET size=1073741825 WHERE id=${image.artifactId}`.execute(db)
+   expect(await claimCheck(db,profiles)).toBeNull() // Key restored on the next poll.
    // Sizes above the previous caps reach the trusted runner. No files are
    // created by this scheduler test, and resource failures cannot attest a copy.
    await sql`UPDATE artifacts SET size=268435457 WHERE id=${mysql.artifactId}`.execute(db)

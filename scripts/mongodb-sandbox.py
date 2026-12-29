@@ -6,12 +6,14 @@ Only aggregate counts and archive identity leave the verifier on success.
 """
 import argparse
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
 import secrets
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -111,7 +113,7 @@ def read_archive(stream, output, size, sha256):
 # sequence of each record to preserve field order, duplicate names and types.
 # As in MongoSession.manifest, keep compound index keys ordered.
 CHECK = r"""
-const crypto = require('crypto'), child = require('child_process');
+const crypto = require('crypto');
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 function sorted(x) {
   if (Array.isArray(x)) return x.map(sorted);
@@ -123,10 +125,7 @@ const names = db.adminCommand({listDatabases:1, nameOnly:true}).databases.map(d=
 if (names.length!==1 || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/.test(names[0])) quit(1);
 const target = db.getSiblingDB(names[0]), records = target.getCollectionInfos();
 if (!records.length || records.length>500) quit(1);
-const data = Object.create(null), objects = Object.create(null);
-let total = 0;
-const mod = 1n<<256n;
-const raw = Buffer.allocUnsafe(16777216);
+const objects = Object.create(null);
 for (const info of records) {
   const name = info.name, options = info.options || {};
   if (!/^[a-zA-Z_][a-zA-Z0-9_.-]{0,119}$/.test(name) || name.startsWith('system.') ||
@@ -137,38 +136,45 @@ for (const info of records) {
   const normalized = indexes.map(({ns,key,...rest})=>({...rest,key:Object.entries(key||{})}))
     .sort((a,b)=>String(a.name).localeCompare(String(b.name)));
   objects[name] = digest(JSON.stringify(sorted(EJSON.serialize({type:info.type,options,indexes:normalized},{relaxed:false}))));
-  // Parse a complete BSON record at a time. No collection-sized copy on tmpfs.
-  let count=0, sum=0n, squares=0n, used=0, need=4;
-  const run = child.spawn('mongodump', ['--db',names[0],'--collection',name,'--out=-','--quiet'],
-                          {stdio:['ignore','pipe','ignore']});
-  const done = new Promise(resolve => {
-    run.on('error', () => resolve(false));
-    run.on('close', status => resolve(status === 0));
-  });
-  for await (const chunk of run.stdout) {
-    let pos = 0;
-    while (pos < chunk.length) {
-      const n = Math.min(need-used, chunk.length-pos);
-      chunk.copy(raw, used, pos, pos+n);
-      pos+=n; used+=n;
-      if (used!==need) continue;
-      if (need===4) {
-        need=raw.readInt32LE(0);
-        if (need<5 || need>raw.length) quit(1);
-        continue;
-      }
-      if (raw[need-1]!==0 || ++total>5000000) quit(1);
-      const h=BigInt('0x'+digest(raw.subarray(0,need)));
-      sum=(sum+h)%mod; squares=(squares+h*h)%mod;
-      used=0; need=4; count++;
-    }
-  }
-  if (!(await done) || used) quit(1);
-  data[name]={documents:String(count),bsonHashSum:sum.toString(16).padStart(64,'0'),
-              bsonHashSquares:squares.toString(16).padStart(64,'0')};
 }
-print(JSON.stringify({database:names[0],data,objects,total}));
+print(JSON.stringify({database:names[0],objects}));
 """
+
+
+def verify_bson(cid, manifest):
+    # Only validated namespaces that match the restored catalog reach the CLI.
+    # Consume the native stream directly. No BSON goes to a file, stdout or logs.
+    total = 0
+    for name, expected in manifest['data'].items():
+        command = ['docker', 'exec', cid, 'mongodump', '--db=' + manifest['database'],
+                   '--collection=' + name, '--out=-', '--quiet']
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as proc:
+            count = sum_hash = squares = 0
+            try:
+                while header := proc.stdout.read(4):
+                    require(len(header) == 4, 'VALIDATION_FAILED')
+                    length = int.from_bytes(header, 'little', signed=True)
+                    require(5 <= length <= 16 * base.MIB, 'VALIDATION_FAILED')
+                    body = proc.stdout.read(length - 4)
+                    require(len(body) == length - 4 and body[-1] == 0, 'VALIDATION_FAILED')
+                    digest = hashlib.sha256(header)
+                    digest.update(body)
+                    value = int.from_bytes(digest.digest(), 'big')
+                    sum_hash = (sum_hash + value) % (1 << 256)
+                    squares = (squares + value * value) % (1 << 256)
+                    total += 1
+                    count += 1
+                    require(total <= 5_000_000, 'RESOURCE_LIMIT')
+                require(proc.wait() == 0, 'VALIDATION_FAILED')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        actual = dict(documents=str(count), bsonHashSum=f'{sum_hash:064x}',
+                      bsonHashSquares=f'{squares:064x}')
+        require(actual == expected, 'MANIFEST_MISMATCH')
+    require(total > 0, 'NO_DATA')
+    return total
 
 
 def main():
@@ -195,9 +201,9 @@ def main():
                    '--quiet', stdin=dump, timeout=base.check_resources.TIMEOUT, error='RESTORE_FAILED')
             dump.close()  # Free the checked archive before reading back BSON.
             actual = json.loads(docker('exec', cid, *SHELL, CHECK, timeout=base.check_resources.TIMEOUT, error='VALIDATION_FAILED'))
-            require(all(actual.get(k) == manifest[k] for k in ('data', 'objects', 'database')), 'MANIFEST_MISMATCH')
-            require(0 < actual['total'] <= 5_000_000, 'NO_DATA')
-    return dict(sha256=args.sha256, size=args.size, tables=len(actual['data']), rows=actual['total'])
+            require(all(actual.get(k) == manifest[k] for k in ('objects', 'database')), 'MANIFEST_MISMATCH')
+            total = verify_bson(cid, manifest)
+    return dict(sha256=args.sha256, size=args.size, tables=len(manifest['data']), rows=total)
 
 
 if __name__ == '__main__':

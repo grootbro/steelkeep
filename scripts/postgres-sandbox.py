@@ -44,14 +44,14 @@ def require_space(path, amount):
     try:
         check_resources.require_space(path, amount)
     except OSError:
-        raise Failure('RESOURCE_LIMIT') from None
+        raise Failure('INSUFFICIENT_SPACE') from None
 
 
 def db_budget_mib():
     try:
         return check_resources.db_budget_mib()
     except OSError:
-        raise Failure('RESOURCE_LIMIT') from None
+        raise Failure('INSUFFICIENT_MEMORY') from None
 
 
 def output_limit():
@@ -154,9 +154,9 @@ def stage_archive(stream, output, size, sha256):
         require(part, 'SIZE_MISMATCH')
         require_space(scratch, remaining)
         try:
-            require(output.write(part) == len(part), 'RESOURCE_LIMIT')
+            require(output.write(part) == len(part), 'INSUFFICIENT_SPACE')
         except OSError:
-            raise Failure('RESOURCE_LIMIT') from None
+            raise Failure('INSUFFICIENT_SPACE') from None
         remaining -= len(part)
     require(not stream.read(1), 'SIZE_MISMATCH')
     # Verify the complete staged bytes, independently of the web stream hash.

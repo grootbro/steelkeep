@@ -55,7 +55,7 @@ def digest_rows(rows):
         return '#'.join('~' if v is None else v.hex().upper() for v in row).encode('ascii')
     values = [hashlib.md5(encoded(row), usedforsecurity=False).hexdigest() for row in rows]
     a, b = (str(sum(int(value[i:i + 15], 16) for value in values)) for i in [0, 15])
-    return {'rows': str(len(rows)), 'hash_a': a, 'hash_b': b}
+    return {'rows': str(len(values)), 'hash_a': a, 'hash_b': b}
 
 
 def check_cleanup():
